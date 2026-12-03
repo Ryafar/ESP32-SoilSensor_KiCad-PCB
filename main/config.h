@@ -1,9 +1,12 @@
-/* Board configuration for the Soil Sensor, KiCad project rev 0.1.0.
+/* Board configuration for the Soil Sensor, KiCad project rev 0.2.0.
  *
  * Single source of truth for pin assignment and system-wide constants.
- * Taken from docs/hardware/hardware-info.md - keep both in sync when the
- * board changes. Drivers under components/ stay board-agnostic and receive
- * these values through their init structs.
+ * Pin map from docs/hardware/hw-v0.2.0/FIRMWARE_CHANGES_v0.1.0_to_v0.2.0.md,
+ * cross-checked against the rev 0.2.0 netlist. docs/hardware/hardware-info.md
+ * still describes rev 0.1.0 and gets its 0.2.0 pass once bring-up has
+ * confirmed the board. Rev 0.1.0 boards are no longer supported by this file -
+ * their pin map is in git history. Drivers under components/ stay
+ * board-agnostic and receive these values through their init structs.
  *
  * What is NOT here: the switches that decide how the firmware behaves rather
  * than what the board is. They sit in one block at the top of
@@ -15,7 +18,10 @@
 #pragma once
 
 /* --- E-ink display, SPI (CON1) ------------------------------------------ */
-#define PIN_EPD_BUSY        2   // input
+/* BUSY moved off GPIO2 in rev 0.2.0 to free that LP GPIO for the charger's
+ * /INT. GPIO17 is UART0 RX by default - harmless as long as the console stays
+ * on USB-Serial-JTAG. */
+#define PIN_EPD_BUSY       17   // input
 #define PIN_EPD_RST         3   // output
 #define PIN_EPD_DC          4   // output
 #define PIN_EPD_CS          5   // output
@@ -36,19 +42,21 @@
  * Confirmed against the schematic. */
 #define EPD_POWER_ACTIVE_LOW 1
 
-/* --- Soil probe (CON2) --------------------------------------------------- */
-#define PIN_SOIL_MEAS       1   // ADC input
-#define PIN_SOIL_POWER     14   // load switch, power the probe only while sampling
+/* --- Soil moisture, on-board electrode ----------------------------------- */
+/* Rev 0.2.0 replaced the external probe on CON2 with an electrode in the
+ * spike: a square wave on PIN_SOIL_PWM drives R4 (10k) into the electrode's
+ * capacitance to the soil, and a peak detector (BAT46 + 1 nF || 1 MOhm) turns
+ * what is left of the amplitude into a DC level on PIN_SOIL_MEAS. Wetter soil
+ * means more capacitance and a lower voltage. Idle level of the PWM pin is
+ * low, so the detector discharges and nothing flows between measurements.
+ *
+ * Everything below the pins - settle time, calibration, thresholds - was
+ * measured on the rev 0.1.0 probe and is meaningless for the electrode. It
+ * stays only so the application half keeps its shape until the soil bring-up
+ * has produced real numbers. */
+#define PIN_SOIL_MEAS       1   // ADC1 channel 1, peak detector output
+#define PIN_SOIL_PWM       14   // square wave to the electrode, low when idle
 
-/* Same AO3401A P-FET arrangement as the display rail. */
-#define SOIL_POWER_ACTIVE_LOW 1
-
-/* Time between switching the probe rail on and the first conversion. The
- * hardware document only ever guessed at "tens of ms"; soil_test_task samples a
- * ramp after power-up and logs where the output actually flattens, so this is
- * the number to correct once that ramp has been read off a real probe.
- * Must stay above one FreeRTOS tick (10 ms at CONFIG_FREERTOS_HZ=100) -
- * pdMS_TO_TICKS truncates anything shorter to no delay at all. */
 #define SOIL_SETTLE_MS              100
 #define SOIL_ADC_SAMPLES            16      // averaged per reading
 
@@ -89,14 +97,17 @@
 /* --- Battery / charger BQ25186 ------------------------------------------- */
 #define PIN_I2C_SDA        18
 #define PIN_I2C_SCL        19
-#define PIN_CHARGER_INT    20   // input, active low, 10k pull-up on the board
-#define PIN_CHARGE_EN      21   // output, 10k pull-up on the board
+/* /INT moved from GPIO20 to GPIO2 in rev 0.2.0: GPIO2 is an LP GPIO, so the
+ * charger - and through its TS/MR pin the K3 button - can wake the chip from
+ * deep sleep. GPIO20 now only reaches solder pad H4. */
+#define PIN_CHARGER_INT     2   // input, active low, 10k pull-up on the board
+#define PIN_CHARGE_EN      21   // /CE, 10k pull-DOWN on the board since rev 0.2.0
 #define PIN_POWER_GOOD     22   // input, 10k pull-up on the board
 #define PIN_BAT_MEAS        0   // ADC input, behind the divider
 #define PIN_BAT_MEAS_EN    16   // BSS138, assert only while reading
 
-/* The charger pins carry 10 kOhm pull-ups, so the ESP32's internal ones are
- * redundant on INT, CHARGE_EN and POWER_GOOD. BAT_MEAS_EN has a pull-down
+/* INT and POWER_GOOD carry 10 kOhm pull-ups, so the ESP32's internal ones are
+ * redundant there. BAT_MEAS_EN has a pull-down
  * instead: the divider stays disconnected while the MCU sleeps or is in reset,
  * and only a driven high connects it. */
 #define BAT_MEAS_EN_ACTIVE_HIGH 1
@@ -104,48 +115,43 @@
 /* CHARGE_EN is the charger's /CE pin: low (or floating) enables charging while
  * VIN is valid, high disables it, and it has no effect at all without VIN.
  *
- * The chip's internal 5 MOhm pulldown means an unconnected pin would enable
- * charging - but this board's 10 kOhm pull-up overrides that by three orders of
- * magnitude, so on this board charging is DISABLED until firmware drives the
- * pin low. That is why nothing charged before this was implemented.
- *
- * Driving it low costs VSYS/10k, about 330 uA, for as long as it is low. That
- * is irrelevant next to a 250 mA charge current and 33x the whole deep-sleep
- * budget, so the pin goes low only while VIN is actually present.
- *
- * A future board revision should drop this pull-up (or make it a pull-down):
- * the chip's own default is the state you want, and then charging would work
- * even with no firmware running at all. */
+ * Rev 0.1.0 had a 10 kOhm pull-up here, which disabled charging until firmware
+ * drove the pin low. Rev 0.2.0 fits a 10 kOhm pull-down (R23) instead, so the
+ * board charges with no firmware at all and the pin can simply be left as an
+ * input. The cost has moved to the other level: driving it HIGH to stop
+ * charging now draws VSYS/10k, about 330 uA - fine with USB present, never on
+ * battery. */
 #define CHARGE_EN_ACTIVE_LOW 1
 
 /* --- RGB status LED ------------------------------------------------------ */
-/* Wuerth WL-ICLED 1312020030000, WS2812-compatible single-wire protocol.
- * Strapping pin: must not be held low at reset. */
-#define PIN_RGB_DIN         8
+/* SK6812MINI-HS, WS2812-compatible single-wire protocol, GRB byte order.
+ *
+ * Rev 0.2.0 puts the LED's supply behind P-FET Q3, so a dark LED costs nothing
+ * in sleep instead of the part's own idle current. The gate (GPIO8) has a
+ * 100 kOhm pull-up to 3.3 V: the LED is off whenever the pin floats - reset,
+ * deep sleep - and GPIO8, a strapping pin, sits at the high level it needs at
+ * reset. Data moved to GPIO15 and lost its pull-up; it has to be low whenever
+ * the LED is unpowered, or the LED is back-fed through DIN. */
+#define PIN_RGB_DIN        15
+#define PIN_RGB_POWER       8
+#define RGB_POWER_ACTIVE_LOW 1
 
-/* --- Status LED (LED1) --------------------------------------------------- */
-/* SML-P12PTT86R behind a 1.8 kOhm resistor, lit by driving the pin high.
- * Unused by the firmware today, and that is a deliberate default rather than an
- * oversight: it draws about 0.8 mA, which is ~19 mAh per day out of a 500 mAh
- * cell and would flatten it in under four weeks on its own - nearly two orders
- * of magnitude above the ~10 uA deep-sleep target. Whatever this pin ends up
- * doing, it must not be a steady state.
- *
- * GPIO17 is also UART0 RX by default on the C6, which is the second reason the
- * UART console has to stay disabled (the first is GPIO16 = BAT_MEAS_EN): an
- * input pull-up on this net leaks ~70 uA through the LED and may glow faintly.
- *
- * The pin is driven low at boot so "off" is a driven level rather than an
- * assumption about what the ROM left behind. */
-#define PIN_STATUS_LED     17
-#define STATUS_LED_ACTIVE_HIGH 1
+/* Rev 0.1.0 had a plain status LED on GPIO17 and two hardwired indicators.
+ * All three are gone in rev 0.2.0; GPIO17 is the e-ink BUSY input now. */
 
 /* --- Buttons ------------------------------------------------------------- */
-#define PIN_BOOT_BUTTON     9   // strapping pin, low at reset -> download mode
+/* K2, side button. Strapping pin: held low at reset it still enters download
+ * mode. Not an LP GPIO, so it can wake light sleep but not deep sleep - deep
+ * sleep wakes through K3, which sits on the charger's TS/MR pin and reports
+ * through PIN_CHARGER_INT. */
+#define PIN_USER_BUTTON     9   // active low, 10k pull-up + 100 nF on the board
 
 /* --- I2C ----------------------------------------------------------------- */
+/* Three devices on one bus since rev 0.2.0, no address conflicts. */
 #define I2C_CLK_HZ          100000  // 100 kHz while bringing the bus up
 #define BQ25186_I2C_ADDR    0x6A
+#define TMP112_I2C_ADDR     0x48    // soil temperature, spike tip (ADD0 = GND)
+#define AHT20_I2C_ADDR      0x38    // air temperature / humidity
 
 /* --- Charger configuration ----------------------------------------------- */
 /* The 10 mA reset default must be overwritten, and the charger watchdog reverts

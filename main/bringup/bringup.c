@@ -30,7 +30,6 @@
 #include "i2c_scan.h"
 #include "rgb.h"
 #include "rgb_test_task.h"
-#include "soil_test_task.h"
 #include "wifi_test_task.h"
 
 static const char *TAG = "bringup";
@@ -50,24 +49,29 @@ static const char *TAG = "bringup";
  * on top of whatever the WiFi driver charges to the caller. */
 #define WIFI_TEST_TASK_STACK 4096
 #define WIFI_TEST_TASK_PRIO 3
-#define SOIL_TEST_TASK_STACK 4096
-#define SOIL_TEST_TASK_PRIO 3
 
 /* Which bring-up tasks actually start. Only the one under test needs to run -
  * the others just fill the log, and a failing task nobody is looking at
  * (the e-ink panel, or the battery with no cell attached) trains you to ignore
  * errors. Kept as switches rather than commented-out xTaskCreate calls so there
  * is one place that says what is live. */
-#define RUN_RGB_TEST     0
+/* Rev 0.2.0, round 1: does the board come up, are all three I2C devices there,
+ * does the charger talk and interrupt on GPIO2, do the LED and the panel work
+ * on their new pins. Battery and WiFi follow once these pass; the soil test
+ * for the old CON2 probe is gone with the probe and comes back rewritten for
+ * the electrode. */
+#define RUN_RGB_TEST     1
 #define RUN_CHARGER_TEST 1
-#define RUN_EINK_TEST    1
-#define RUN_BATTERY_TEST 0  // needs a cell attached, otherwise it only logs -1
-#define RUN_SOIL_TEST    0
-/* Rail toggle instead of the measurement loop: drives SOIL_POWER (GPIO14) up
- * and down every two seconds so a meter on CON2 can confirm the AO3401A
- * switches at all. Mutually exclusive with RUN_SOIL_TEST - both own the pin. */
-#define RUN_SOIL_RAIL_TOGGLE 1
-#define RUN_WIFI_TEST    1
+#define RUN_EINK_TEST    0  // panel not connected for the first 0.2.0 run
+/* Needs a cell attached, otherwise it only logs -1. Also reconfigures the
+ * charger's INT pin without an interrupt, which would silence the charger
+ * test's /INT listener - run one or the other. */
+#define RUN_BATTERY_TEST 0
+#define RUN_WIFI_TEST    0
+
+#if RUN_BATTERY_TEST && RUN_CHARGER_TEST
+#error "battery and charger tests both configure the /INT pin - pick one"
+#endif
 
 #define I2C_TIMEOUT_MS 100
 
@@ -77,11 +81,29 @@ static adc_oneshot_unit_handle_t s_adc;
 /* Outlive the tasks that read them - a stack local would be gone by the time
  * the task runs. Guarded so a disabled task does not leave an unused static
  * behind. */
+static const rgb_config_t s_rgb_cfg = {
+    .gpio_num = PIN_RGB_DIN,
+    .brightness = 16,
+    .power_gpio = PIN_RGB_POWER,
+    .power_active_low = RGB_POWER_ACTIVE_LOW,
+};
+#if RUN_RGB_TEST
+/* The test powers the LED down and back up with K2, so it needs the same
+ * config bringup_run() used. */
+static const rgb_test_config_t s_rgb_test_cfg = {
+    .rgb = &s_rgb_cfg,
+    .button_gpio = PIN_USER_BUTTON,
+};
+#endif
 #if RUN_BATTERY_TEST
 static battery_test_config_t s_battery_test_cfg;
 #endif
-#if RUN_SOIL_TEST || RUN_SOIL_RAIL_TOGGLE
-static soil_test_config_t s_soil_test_cfg;
+#if RUN_CHARGER_TEST
+static const charger_test_config_t s_charger_test_cfg = {
+    .int_gpio = PIN_CHARGER_INT,
+    .power_good_gpio = PIN_POWER_GOOD,
+    .ce_gpio = PIN_CHARGE_EN,
+};
 #endif
 
 static esp_err_t init_i2c(void)
@@ -115,11 +137,7 @@ void bringup_run(void)
 {
     ESP_LOGI(TAG, "soil sensor firmware, bring-up build");
 
-    const rgb_config_t rgb_cfg = {
-        .gpio_num = PIN_RGB_DIN,
-        .brightness = 16,
-    };
-    ESP_ERROR_CHECK(rgb_init(&rgb_cfg));
+    ESP_ERROR_CHECK(rgb_init(&s_rgb_cfg));
 
     /* Bring-up diagnostics, cheapest question first: can the lines sit high,
      * is a slave holding the bus, and only then is anyone home. All of this
@@ -143,13 +161,13 @@ void bringup_run(void)
     ESP_ERROR_CHECK(init_adc());
 
 #if RUN_RGB_TEST
-    xTaskCreate(rgb_test_task, "rgb_test", RGB_TEST_TASK_STACK, NULL,
-                RGB_TEST_TASK_PRIO, NULL);
+    xTaskCreate(rgb_test_task, "rgb_test", RGB_TEST_TASK_STACK,
+                (void *)&s_rgb_test_cfg, RGB_TEST_TASK_PRIO, NULL);
 #endif
 
 #if RUN_CHARGER_TEST
-    xTaskCreate(charger_test_task, "charger_test", CHARGER_TEST_TASK_STACK, NULL,
-                CHARGER_TEST_TASK_PRIO, NULL);
+    xTaskCreate(charger_test_task, "charger_test", CHARGER_TEST_TASK_STACK,
+                (void *)&s_charger_test_cfg, CHARGER_TEST_TASK_PRIO, NULL);
 #endif
 
 #if RUN_EINK_TEST
@@ -171,27 +189,6 @@ void bringup_run(void)
     };
     xTaskCreate(battery_test_task, "battery_test", BATTERY_TEST_TASK_STACK,
                 &s_battery_test_cfg, BATTERY_TEST_TASK_PRIO, NULL);
-#endif
-
-#if RUN_SOIL_TEST && RUN_SOIL_RAIL_TOGGLE
-#error "RUN_SOIL_TEST and RUN_SOIL_RAIL_TOGGLE both drive SOIL_POWER - pick one"
-#endif
-
-#if RUN_SOIL_TEST || RUN_SOIL_RAIL_TOGGLE
-    s_soil_test_cfg = (soil_test_config_t){
-        .adc = s_adc,
-        .meas_gpio = PIN_SOIL_MEAS,
-        .power_gpio = PIN_SOIL_POWER,
-        .power_active_low = SOIL_POWER_ACTIVE_LOW,
-    };
-#endif
-#if RUN_SOIL_TEST
-    xTaskCreate(soil_test_task, "soil_test", SOIL_TEST_TASK_STACK,
-                &s_soil_test_cfg, SOIL_TEST_TASK_PRIO, NULL);
-#endif
-#if RUN_SOIL_RAIL_TOGGLE
-    xTaskCreate(soil_rail_toggle_task, "soil_toggle", SOIL_TEST_TASK_STACK,
-                &s_soil_test_cfg, SOIL_TEST_TASK_PRIO, NULL);
 #endif
 
 #if RUN_WIFI_TEST
