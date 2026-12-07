@@ -95,10 +95,15 @@ every wake, and the only thing that carries across is what was deliberately put
 in RTC memory (§4).
 
 ```
-WAKE (RTC timer)  or  COLD BOOT (USB inserted, reset, exit from ship mode)
+WAKE (RTC timer)  or  K3 / charger event (/INT on GPIO2)
+  or  COLD BOOT (USB inserted, reset, exit from ship mode)
   │
-  ├─ rails to a safe state: SOIL_POWER off, PAPER_POWER off, RGB dark
+  ├─ rails to a safe state: soil drive stopped, PAPER_POWER off, RGB unpowered
   ├─ I2C up, configure the charger  ─── every wake, not once (see §3.3)
+  ├─ read the charger's latched flags (STAT1 WAKE1/WAKE2, FLAG0)
+  │     ├─ /INT but no K3 press ──► log, sleep until the measurement already due
+  │     └─ K3 pressed ────────────► this cycle publishes and redraws, whatever
+  │                                  the every-6th rule says
   ├─ read VBAT through the divider, read VIN_PGOOD
   │
   ├── VBAT < 3.3 V  and  no USB ───────────► LOW BATTERY  (§3.2)
@@ -107,9 +112,7 @@ WAKE (RTC timer)  or  COLD BOOT (USB inserted, reset, exit from ship mode)
   │        └─ I2C write: ship mode      ◄── the last instruction that executes
   │
   ├── VBAT < 3.5 V  and  USB present ──────► CHARGE WAIT  (§3.2)
-  │        ├─ no measurement, no publish
-  │        ├─ e-ink shows charging, only if the state changed
-  │        └─ deep sleep, 5 min
+  │        └─ same as MEASURE: the board runs from VIN, not from the cell
   │
   └── VBAT ok ─────────────────────────────► MEASURE
            ├─ soil: rail on, settle, average, rail off
@@ -160,10 +163,16 @@ BATFET and the only ways back are USB or a long press on SW3 (the charger's
 TS/MR button) — so entering it
 while charging would strand a device that is already being rescued.
 
-Between 3.3 V and 3.5 V with USB present the device is in CHARGE WAIT: awake
-briefly every 5 minutes, measuring nothing, waiting for the cell to come up.
-Skipping the measurement there is deliberate — the soil rail and a WiFi
-transmission are exactly what the cell cannot afford at that point.
+Between 3.3 V and 3.5 V with USB present the device is in CHARGE WAIT, which
+measures and publishes like MEASURE: with VIN present the charger's power path
+feeds the system from USB, so the soil drive and a WiFi transmission do not
+load the low cell. The state exists so the log and the payload say that the
+cell is low and charging.
+
+Earlier versions skipped the measurement here. On rev 0.2.0 that left gaps
+whenever a board ran on USB without a cell: the charger is enabled by hardware,
+cycles its output capacitor between roughly 3.4 and 4.2 V, and the battery
+reading lands in this band every few cycles.
 
 ### 3.3 The charger is configured on every wake
 

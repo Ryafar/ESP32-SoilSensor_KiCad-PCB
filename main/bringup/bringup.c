@@ -22,6 +22,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include "aht20_test_task.h"
 #include "battery_test_task.h"
 #include "bq25186.h"
 #include "charger_test_task.h"
@@ -30,6 +31,8 @@
 #include "i2c_scan.h"
 #include "rgb.h"
 #include "rgb_test_task.h"
+#include "soil_test_task.h"
+#include "tmp112_test_task.h"
 #include "wifi_test_task.h"
 
 static const char *TAG = "bringup";
@@ -49,20 +52,30 @@ static const char *TAG = "bringup";
  * on top of whatever the WiFi driver charges to the caller. */
 #define WIFI_TEST_TASK_STACK 4096
 #define WIFI_TEST_TASK_PRIO 3
+/* Two log lines of up to 256 bytes are built on the stack each round. */
+#define SOIL_TEST_TASK_STACK 4096
+#define SOIL_TEST_TASK_PRIO 3
+#define AHT20_TEST_TASK_STACK 3072
+#define AHT20_TEST_TASK_PRIO 3
+#define TMP112_TEST_TASK_STACK 3072
+#define TMP112_TEST_TASK_PRIO 3
 
 /* Which bring-up tasks actually start. Only the one under test needs to run -
  * the others just fill the log, and a failing task nobody is looking at
  * (the e-ink panel, or the battery with no cell attached) trains you to ignore
  * errors. Kept as switches rather than commented-out xTaskCreate calls so there
  * is one place that says what is live. */
-/* Rev 0.2.0, round 1: does the board come up, are all three I2C devices there,
- * does the charger talk and interrupt on GPIO2, do the LED and the panel work
- * on their new pins. Battery and WiFi follow once these pass; the soil test
- * for the old CON2 probe is gone with the probe and comes back rewritten for
- * the electrode. */
-#define RUN_RGB_TEST     1
+/* Rev 0.2.0. Rounds 1-3 (I2C, charger, RGB + K2, soil electrode in air/hand,
+ * WiFi scan) are in docs/hardware/hw-v0.2.0/bringup-v0.2.0.md. Round 4 is the
+ * two new temperature sensors, run together so the air and tip readings can
+ * be compared line by line. WiFi stays off: transmit bursts warm the board and
+ * would skew the air temperature. */
+#define RUN_RGB_TEST     0
 #define RUN_CHARGER_TEST 1
-#define RUN_EINK_TEST    0  // panel not connected for the first 0.2.0 run
+#define RUN_EINK_TEST    0  // four-colour panel, BUSY now on GPIO17
+#define RUN_SOIL_TEST    0
+#define RUN_AHT20_TEST   0
+#define RUN_TMP112_TEST  0
 /* Needs a cell attached, otherwise it only logs -1. Also reconfigures the
  * charger's INT pin without an interrupt, which would silence the charger
  * test's /INT listener - run one or the other. */
@@ -97,6 +110,15 @@ static const rgb_test_config_t s_rgb_test_cfg = {
 #endif
 #if RUN_BATTERY_TEST
 static battery_test_config_t s_battery_test_cfg;
+#endif
+#if RUN_SOIL_TEST
+static soil_test_config_t s_soil_test_cfg;
+#endif
+#if RUN_AHT20_TEST
+static aht20_test_config_t s_aht20_test_cfg;
+#endif
+#if RUN_TMP112_TEST
+static tmp112_test_config_t s_tmp112_test_cfg;
 #endif
 #if RUN_CHARGER_TEST
 static const charger_test_config_t s_charger_test_cfg = {
@@ -189,6 +211,37 @@ void bringup_run(void)
     };
     xTaskCreate(battery_test_task, "battery_test", BATTERY_TEST_TASK_STACK,
                 &s_battery_test_cfg, BATTERY_TEST_TASK_PRIO, NULL);
+#endif
+
+#if RUN_SOIL_TEST
+    s_soil_test_cfg = (soil_test_config_t){
+        .adc = s_adc,
+        .meas_gpio = PIN_SOIL_MEAS,
+        .pwm_gpio = PIN_SOIL_PWM,
+        .button_gpio = PIN_USER_BUTTON,
+    };
+    xTaskCreate(soil_test_task, "soil_test", SOIL_TEST_TASK_STACK,
+                &s_soil_test_cfg, SOIL_TEST_TASK_PRIO, NULL);
+#endif
+
+#if RUN_AHT20_TEST
+    s_aht20_test_cfg = (aht20_test_config_t){
+        .bus = s_i2c_bus,
+        .address = AHT20_I2C_ADDR,
+        .scl_speed_hz = I2C_CLK_HZ,
+    };
+    xTaskCreate(aht20_test_task, "aht20_test", AHT20_TEST_TASK_STACK,
+                &s_aht20_test_cfg, AHT20_TEST_TASK_PRIO, NULL);
+#endif
+
+#if RUN_TMP112_TEST
+    s_tmp112_test_cfg = (tmp112_test_config_t){
+        .bus = s_i2c_bus,
+        .address = TMP112_I2C_ADDR,
+        .scl_speed_hz = I2C_CLK_HZ,
+    };
+    xTaskCreate(tmp112_test_task, "tmp112_test", TMP112_TEST_TASK_STACK,
+                &s_tmp112_test_cfg, TMP112_TEST_TASK_PRIO, NULL);
 #endif
 
 #if RUN_WIFI_TEST

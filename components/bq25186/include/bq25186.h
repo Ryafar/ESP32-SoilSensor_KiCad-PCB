@@ -54,6 +54,22 @@ extern "C" {
 #define BQ25186_STAT0_CHG_STAT_SHIFT   5
 #define BQ25186_STAT0_VIN_PGOOD_MASK   0x01 // 1 = VIN above UVLO and VBAT+V(SLEEP)
 
+/* STAT1 (0x01), bits 1:0: TS/MR button presses, latched and cleared on read
+ * (docs/hardware/hardware-info.md §4.4). Either one set means the press that
+ * pulsed /INT was the button rather than a charger event. */
+#define BQ25186_STAT1_WAKE1_FLAG       0x02 // short press, Wake 1 duration met
+#define BQ25186_STAT1_WAKE2_FLAG       0x01 // press, Wake 2 duration met
+
+/* STAT1 bits 4:3, TS_STAT. 0b01 = TS beyond the hot/cold limit, charging
+ * suspended - which is also what a press on a button wired to TS/MR looks
+ * like, because the press pulls TS to ground. */
+#define BQ25186_STAT1_TS_STAT_MASK     0x18
+#define BQ25186_STAT1_TS_STAT_SUSPEND  0x08
+
+/* FLAG0 (0x02) bit 7, latched: TS fault occurred. Set at the very start of a
+ * TS/MR press, ~280 ms before WAKE1 (measured on rev 0.2.0). */
+#define BQ25186_FLAG0_TS_FAULT         0x80
+
 /* SHIP_RST (0x09): EN_RST_SHIP occupies bits [6:5], 0b10 enters ship mode. */
 #define BQ25186_SHIP_RST_EN_RST_SHIP_MASK  0x60
 #define BQ25186_SHIP_RST_EN_RST_SHIP_SHIP  0x40

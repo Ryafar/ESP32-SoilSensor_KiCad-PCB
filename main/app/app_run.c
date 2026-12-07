@@ -29,6 +29,7 @@
 
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
+#include "driver/ledc.h"
 #include "esp_adc/adc_oneshot.h"
 #include "esp_attr.h"
 #include "esp_check.h"
@@ -58,7 +59,7 @@ static const char *TAG = "app";
 
 /* ---------------------------------------------------------------------------
  * Behaviour switches. Everything that decides what this firmware does rather
- * than what the board is; the board itself is main/config.h. Six lines, all
+ * than what the board is; the board itself is main/config.h. Eight lines, all
  * together, because hunting for them across a file is how one ends up shipping
  * a build with a test override still in it.
  *
@@ -66,6 +67,8 @@ static const char *TAG = "app";
  *   APP_ENABLE_NETWORK   1  bring the radio up and publish
  *   APP_ENABLE_DISPLAY   1  draw on the panel
  *   APP_USE_DEEP_SLEEP   1  sleep between measurements instead of looping
+ *   APP_K3_FEEDBACK_LED  1  flash the LED green when K3 woke the board
+ *   APP_DEBUG_WAIT_FOR_MONITOR_MS  pause at boot so the serial monitor catches up
  *   APP_FAKE_BATTERY_MV  0  pretend the cell is at this voltage
  *   APP_FAKE_USB_ABSENT  0  pretend VIN is gone
  *
@@ -114,6 +117,23 @@ static const char *TAG = "app";
  * unreadable. When sleeping, watch MQTT rather than the console. */
 #define APP_USE_DEEP_SLEEP 1
 
+/* 1 = the LED lights green for APP_K3_FEEDBACK_MS right after a K3 press was
+ * recognised, before anything else happens. A debugging aid: the serial
+ * monitor reconnects only after the boot lines are gone, and green appears on
+ * no other wake, so it is the one way to see at a glance that the press got
+ * through. Costs that much LED current and wake time per press - 0 for a
+ * board that is left alone. */
+#define APP_K3_FEEDBACK_LED 1
+#define APP_K3_FEEDBACK_MS  1000
+
+/* Milliseconds to wait at the very start of every boot, before the first log
+ * line. Deep sleep drops the USB-Serial-JTAG connection, and the host needs
+ * roughly 1-1.5 s to re-enumerate the port and the monitor to reopen it -
+ * everything logged before that is lost, which is exactly the part that says
+ * why the board woke. A debugging aid that costs this much awake time per
+ * cycle; 0 for anything running on a cell. */
+#define APP_DEBUG_WAIT_FOR_MONITOR_MS 2500
+
 /* Bench overrides for the battery branches, which are otherwise untestable
  * without draining a cell for days or hanging a supply off the connector.
  *
@@ -138,7 +158,7 @@ static const char *TAG = "app";
 typedef enum {
     CYCLE_MEASURE = 0,  // cell is fine, take a reading
     CYCLE_MEASURE_NO_CELL, // cell unreadable but USB is feeding the board: measure anyway
-    CYCLE_CHARGE_WAIT,  // low but on USB: wait, measure nothing
+    CYCLE_CHARGE_WAIT,  // low but on USB: charging, measure anyway
     CYCLE_LOW_BATTERY,  // low and no USB: ship mode
     CYCLE_NO_BATTERY,   // cell unreadable and no USB either: measure nothing
 } cycle_decision_t;
@@ -150,6 +170,26 @@ static adc_oneshot_unit_handle_t s_adc;
  * counter that restarted at 1 every cycle would make a gap in the data
  * indistinguishable from a reboot. */
 static RTC_DATA_ATTR uint32_t s_measurements;
+
+/* When the next scheduled measurement is due, on the RTC clock (seconds since
+ * the last cold boot). Kept so that a wake that is not a measurement - a
+ * charger event on /INT - can go back to sleep for the rest of the interval
+ * instead of restarting it, which would let a chatty charger push the
+ * measurement out indefinitely. 0 = nothing scheduled yet. */
+static RTC_DATA_ATTR uint32_t s_next_measurement_s;
+
+/* Set when K3 woke the board: this cycle publishes and redraws whatever the
+ * PUBLISH_EVERY_N_MEASUREMENTS divisor says. Pressing a button and seeing
+ * nothing happen for half an hour is not a feature. */
+static bool s_force_report;
+
+/* What woke this boot, for the "sleeping" line at the end of the cycle - the
+ * one line the serial monitor reliably catches, since it reconnects only after
+ * the boot messages have gone by. The counters survive sleep, so one line
+ * also says whether /INT has ever woken the chip at all. */
+static const char *s_wake_reason = "cold boot";
+static RTC_DATA_ATTR uint32_t s_int_wakes;
+static RTC_DATA_ATTR uint32_t s_k3_presses;
 
 static const char *decision_name(cycle_decision_t decision)
 {
@@ -192,31 +232,13 @@ static esp_err_t init_adc(void)
     return adc_oneshot_new_unit(&init_config, &s_adc);
 }
 
-/* LED1 is not used by anything yet, so the only thing worth doing with it is
- * making sure it is off - as a driven level, not as a hope about what the ROM
- * left on the pad. GPIO17 is UART0 RX by default and can come up with a
- * pull-up, which would leak through the LED for the rest of the cell's life.
- * See config.h for the arithmetic. */
-static esp_err_t init_status_led_off(void)
-{
-    const gpio_config_t led_config = {
-        .pin_bit_mask = 1ULL << PIN_STATUS_LED,
-        .mode = GPIO_MODE_OUTPUT,
-        .pull_up_en = GPIO_PULLUP_DISABLE,
-        .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type = GPIO_INTR_DISABLE,
-    };
-    ESP_RETURN_ON_ERROR(gpio_config(&led_config), TAG, "status led config failed");
-    return gpio_set_level(PIN_STATUS_LED, STATUS_LED_ACTIVE_HIGH ? 0 : 1);
-}
-
 static esp_err_t init_drivers(void)
 {
-    ESP_RETURN_ON_ERROR(init_status_led_off(), TAG, "status led off failed");
-
     const rgb_config_t rgb_cfg = {
         .gpio_num = PIN_RGB_DIN,
         .brightness = 16,
+        .power_gpio = PIN_RGB_POWER,
+        .power_active_low = RGB_POWER_ACTIVE_LOW,
     };
     ESP_RETURN_ON_ERROR(rgb_init(&rgb_cfg), TAG, "rgb init failed");
     rgb_set_status(RGB_STATUS_BOOT);
@@ -228,10 +250,12 @@ static esp_err_t init_drivers(void)
         .device_address = BQ25186_I2C_ADDR,
         .scl_speed_hz = I2C_CLK_HZ,
         .timeout_ms = I2C_TIMEOUT_MS,
-        /* The board's pull-up holds /CE high, which disables charging, so this
-         * pin is not optional here - without it the cell never charges. */
+        /* /CE is left alone. Since rev 0.2.0 the board's pull-down enables
+         * charging whenever VIN is present, and /CE does nothing without VIN -
+         * so there is nothing to decide. Driving it high would only cost
+         * ~330 uA through the pull-down. */
         .ce_gpio = PIN_CHARGE_EN,
-        .drive_ce_pin = true,
+        .drive_ce_pin = false,
     };
     ESP_RETURN_ON_ERROR(bq25186_init(&charger_cfg), TAG, "charger init failed");
     ESP_RETURN_ON_ERROR(bq25186_probe(), TAG,
@@ -256,8 +280,10 @@ static esp_err_t init_drivers(void)
     const soil_config_t soil_cfg = {
         .adc = s_adc,
         .meas_gpio = PIN_SOIL_MEAS,
-        .power_gpio = PIN_SOIL_POWER,
-        .power_active_low = SOIL_POWER_ACTIVE_LOW,
+        .pwm_gpio = PIN_SOIL_PWM,
+        .pwm_freq_hz = SOIL_PWM_FREQ_HZ,
+        .ledc_timer = SOIL_LEDC_TIMER,
+        .ledc_channel = SOIL_LEDC_CHANNEL,
         .settle_ms = SOIL_SETTLE_MS,
         .samples = SOIL_ADC_SAMPLES,
         .dry_mv = SOIL_CALIBRATION_DRY_MV,
@@ -278,31 +304,6 @@ static void configure_charger(void)
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "could not set the charge current: %s", esp_err_to_name(err));
     }
-}
-
-/* The /CE level currently driven, or -1 before anything has been driven this
- * boot. Kept so the log gets one line when charging starts or stops, instead of
- * one every cycle saying the same thing. */
-static int s_charging_allowed = -1;
-
-/* Returns true when the level actually changed. */
-static bool set_charging_allowed(bool allowed)
-{
-    if (s_charging_allowed == (int)allowed) {
-        return false;
-    }
-
-    const esp_err_t err = bq25186_set_ce_pin(allowed);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "could not drive /CE: %s", esp_err_to_name(err));
-        return false;
-    }
-
-    s_charging_allowed = allowed;
-    ESP_LOGI(TAG, "VIN %s -> charging %s (/CE driven %s)",
-             allowed ? "present" : "gone", allowed ? "enabled" : "disabled",
-             allowed ? "low" : "high");
-    return true;
 }
 
 /* Wrapper so the switch appears once instead of at every call site. */
@@ -356,8 +357,8 @@ static cycle_decision_t decide(const battery_reading_t *battery, bool battery_va
          * strand a device that is already being rescued (§3.2). */
         return battery->usb_present ? CYCLE_CHARGE_WAIT : CYCLE_LOW_BATTERY;
     }
-    /* Between the two thresholds: coming up from empty means waiting, and a
-     * cell on its way down keeps measuring until it crosses the lower one. */
+    /* Between the two thresholds: coming up from empty means CHARGE WAIT, and
+     * a cell on its way down keeps measuring until it crosses the lower one. */
     return battery->usb_present ? CYCLE_CHARGE_WAIT : CYCLE_MEASURE;
 }
 
@@ -379,26 +380,9 @@ static void measure_once(void)
 
     bq25186_charge_state_t charge_state = BQ25186_CHARGE_IDLE;
     bool charger_vin_good = false;
-    esp_err_t charge_err = bq25186_read_charge_state(&charge_state, &charger_vin_good);
+    const esp_err_t charge_err = bq25186_read_charge_state(&charge_state, &charger_vin_good);
     if (charge_err != ESP_OK) {
         ESP_LOGW(TAG, "could not read the charger state: %s", esp_err_to_name(charge_err));
-    }
-
-    /* Charging is allowed exactly while VIN is there, and the decision comes
-     * from the charger's own VIN_PGOOD bit rather than from the board's PGOOD
-     * pin - the chip is the thing whose opinion about its input matters.
-     *
-     * Both directions are load-bearing. Low is what makes the cell charge at
-     * all on this board, because the 10 kOhm pull-up would otherwise hold /CE
-     * high. High is what keeps that pull-up from burning ~330 uA out of the
-     * cell once USB is gone, which is 33x the entire sleep budget. /CE has no
-     * effect without VIN, so this is purely about that current. */
-    if (charge_err == ESP_OK && set_charging_allowed(charger_vin_good)) {
-        /* Re-read after a change: CHG_STAT sampled before the pin moved
-         * describes the previous state, and reporting "not charging" on the
-         * cycle where charging just started is the kind of off-by-one-cycle
-         * that gets debugged twice. */
-        charge_err = bq25186_read_charge_state(&charge_state, &charger_vin_good);
     }
     sample.charging = bq25186_charge_state_is_charging(charge_state);
 
@@ -441,7 +425,12 @@ static void measure_once(void)
 
     const cycle_decision_t decision = decide(&battery, battery_valid, sample.usb_present);
 
-    if (decision == CYCLE_MEASURE || decision == CYCLE_MEASURE_NO_CELL) {
+    /* CHARGE WAIT measures too. On USB the charger feeds the system from VIN,
+     * so the soil drive and the radio do not load the low cell - and without a
+     * cell, rev 0.2.0's charger keeps cycling its output capacitor between
+     * ~3.4 and 4.2 V, which lands in this band often enough that skipping it
+     * would leave holes in the data of every board on a desk. */
+    if (decision != CYCLE_LOW_BATTERY && decision != CYCLE_NO_BATTERY) {
         soil_reading_t soil = {0};
         const esp_err_t soil_err = soil_read(&soil);
         if (soil_err == ESP_OK) {
@@ -488,7 +477,7 @@ static void measure_once(void)
         return;
     }
 
-    const bool reporting_cycle = is_reporting_cycle(sample.sequence);
+    const bool reporting_cycle = s_force_report || is_reporting_cycle(sample.sequence);
 
     /* Buffered first, published second. The buffer is what makes a cycle with
      * no network cost nothing: the sample is in RTC memory either way, and the
@@ -560,47 +549,111 @@ static void start_network(void)
 #endif
 }
 
+/* Reads the charger's latched flags - the one place in the application that
+ * does, because STAT1[2:0] and FLAG0 clear on read and a second reader would
+ * see zeros (hardware-info.md §4.4). Runs on every boot, so a flag latched
+ * while the board was awake for another reason is consumed by the next wake
+ * rather than left to look like a fresh event forever.
+ *
+ * Returns true if K3 was pressed. Everything else is only logged: the charger
+ * acts on its own faults, and what the firmware does about the battery is
+ * decided from the voltage, not from these flags.
+ *
+ * K3 sits on TS/MR, so a press first looks like a TS fault: TS_FAULT latches
+ * and /INT pulses the moment the button goes down, and WAKE1 only follows
+ * ~280 ms later. A wake on that first pulse reads the flags before WAKE1
+ * exists, so TS_FAULT and a TS_STAT of "suspended" count as a press too.
+ * A real thermistor fault would be reported as a press as well - on a sensor
+ * that lives indoors that costs one extra publish, while missing the first
+ * pulse would make the button look dead. */
+static bool read_charger_events(void)
+{
+    bq25186_status_t status = {0};
+    const esp_err_t err = bq25186_read_status(&status);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "could not read the charger flags: %s", esp_err_to_name(err));
+        return false;
+    }
+
+    const bool wake_flag =
+        status.stat1 & (BQ25186_STAT1_WAKE1_FLAG | BQ25186_STAT1_WAKE2_FLAG);
+    const bool ts_held =
+        (status.stat1 & BQ25186_STAT1_TS_STAT_MASK) == BQ25186_STAT1_TS_STAT_SUSPEND;
+    const bool ts_fault = status.flag0 & BQ25186_FLAG0_TS_FAULT;
+    const bool button = wake_flag || ts_held || ts_fault;
+    if (button) {
+        ESP_LOGI(TAG, "K3 pressed (STAT1 0x%02X FLAG0 0x%02X: WAKE1=%d WAKE2=%d "
+                      "TS held=%d TS fault=%d)",
+                 status.stat1, status.flag0,
+                 !!(status.stat1 & BQ25186_STAT1_WAKE1_FLAG),
+                 !!(status.stat1 & BQ25186_STAT1_WAKE2_FLAG), ts_held, ts_fault);
+    }
+    if (status.flag0 != 0) {
+        ESP_LOGI(TAG, "charger events since the last wake: FLAG0 0x%02X", status.flag0);
+    }
+    return button;
+}
+
 #if APP_USE_DEEP_SLEEP
 /* Everything that has to be true before the chip stops running. Never returns.
  *
- * The order matters: the LED goes dark before its peripheral is released, the
- * /CE level is locked before the pads are allowed to freeze, and the timer is
- * armed last so nothing can wake the chip while the rails are still being put
- * away. */
-static void enter_deep_sleep(void)
+ * keep_schedule: sleep only until the measurement that was already due, rather
+ * than a full interval from now. For wakes that did not measure.
+ *
+ * The order matters: the LED goes dark and loses its supply before its
+ * peripheral is released, and the wake sources are armed last so nothing can
+ * wake the chip while the rails are still being put away. */
+static void enter_deep_sleep(bool keep_schedule)
 {
-    /* The WL-ICLED holds its last colour as long as the 3.3 V rail is up, and
-     * that rail stays up through deep sleep - so a lit LED would burn
-     * milliamps for the whole interval. Dark first, then the RMT channel goes
-     * back. */
+    /* rgb_deinit() drives the data line low and opens Q3, so the LED is
+     * unpowered rather than merely dark. */
     rgb_off();
     rgb_deinit();
 
-    /* The panel rail is already down: app_display powers it off after every
-     * refresh, and the image stays on the glass by itself.
+    /* Nothing else needs a held pin. The panel rail is already down -
+     * app_display powers it off after every refresh, and the image stays on
+     * the glass by itself. The P-FET switches (panel, LED) have 100 kOhm
+     * pull-ups on their gates and BAT_MEAS_EN a pull-down, so all of them are
+     * off the moment the pads go high-impedance. The soil drive was stopped
+     * low after the reading, and /CE is the board's pull-down's business since
+     * rev 0.2.0: charging continues through sleep whenever VIN is there. */
+
+    /* The range check also catches a schedule that the RTC clock no longer
+     * matches - it restarts at a cold boot, the RTC variable only usually
+     * does too. */
+    const uint32_t now = (uint32_t)time(NULL);
+    if (!keep_schedule || s_next_measurement_s <= now ||
+        s_next_measurement_s - now > MEASUREMENT_INTERVAL_S) {
+        s_next_measurement_s = now + MEASUREMENT_INTERVAL_S;
+    }
+    const uint32_t sleep_s = s_next_measurement_s - now;
+    ESP_ERROR_CHECK(esp_sleep_enable_timer_wakeup((uint64_t)sleep_s * 1000000ULL));
+
+    /* K3 sits on the charger's TS/MR pin, not on a GPIO; the charger reports
+     * the press as a 128 us low pulse on /INT, which is why /INT moved to
+     * GPIO2, an LP GPIO, in rev 0.2.0. The 10 kOhm pull-up on the board keeps
+     * the line high through sleep.
      *
-     * The two P-FET rails need nothing here - each gate carries a 100 kOhm
-     * resistor to its source, so both switches are off the moment the pads go
-     * high-impedance (hardware README §7). /CE is the exception: its pull-up
-     * would disable charging, which is why it is the one pin held. */
-    const bool keep_charging = s_charging_allowed == 1;
-    if (keep_charging) {
-        /* On the C6 a single-IO hold survives deep sleep by itself
-         * (SOC_GPIO_SUPPORT_HOLD_SINGLE_IO_IN_DSLP), so there is no global
-         * arming call to make - gpio_deep_sleep_hold_en() does not even exist
-         * on this target. The release is the driver's job, in bq25186_init(),
-         * because that is where the pin gets reconfigured after the wake. */
-        const esp_err_t err = bq25186_ce_pin_hold(true);
-        if (err != ESP_OK) {
-            ESP_LOGW(TAG, "could not hold /CE: %s - charging pauses while asleep",
-                     esp_err_to_name(err));
+     * A line that is already low would wake the chip at once and every time
+     * after - the boot loop that flattens a cell overnight. /INT only pulses,
+     * so low here means something is wrong; the timer alone still wakes. */
+    bool button_wake = false;
+    if (gpio_get_level(PIN_CHARGER_INT) == 0) {
+        ESP_LOGW(TAG, "/INT is low before sleep - K3 wake disabled for this cycle");
+    } else {
+        const esp_err_t err = esp_sleep_enable_ext1_wakeup_io(1ULL << PIN_CHARGER_INT,
+                                                              ESP_EXT1_WAKEUP_ANY_LOW);
+        if (err == ESP_OK) {
+            button_wake = true;
+        } else {
+            ESP_LOGW(TAG, "could not arm the K3 wake: %s", esp_err_to_name(err));
         }
     }
 
-    ESP_ERROR_CHECK(esp_sleep_enable_timer_wakeup((uint64_t)MEASUREMENT_INTERVAL_S *
-                                                  1000000ULL));
-    ESP_LOGI(TAG, "sleeping %d s (charging %s)", MEASUREMENT_INTERVAL_S,
-             keep_charging ? "stays enabled" : "off, no VIN");
+    ESP_LOGI(TAG, "sleeping %" PRIu32 " s%s | this cycle: %s | so far: /INT woke %" PRIu32
+                  "x, K3 seen %" PRIu32 "x",
+             sleep_s, button_wake ? ", K3 wakes earlier" : "", s_wake_reason, s_int_wakes,
+             s_k3_presses);
     esp_deep_sleep_start();
 }
 #else
@@ -613,23 +666,25 @@ static void measure_task(void *arg)
 }
 #endif
 
-/* Cold boot or a wake from the timer, for the log - and because the two are not
+/* Cold boot, timer or /INT, for the log - and because they are not
  * interchangeable: a cold boot means RTC memory was just zeroed, so the screen
  * gets a full refresh and the discovery configuration goes out again. Those
  * decisions read the RTC variables rather than this cause, which is the same
- * information from the side that actually matters.
+ * information from the side that actually matters. Whether an /INT wake was
+ * K3 or the charger is only known once the charger has been asked.
  *
  * The bitmap API, not esp_sleep_get_wakeup_cause(): that one is deprecated in
  * IDF 6.0 because it can only report one source when several fire together. */
-static void log_boot_reason(void)
+static void log_boot_reason(uint32_t causes)
 {
-    const uint32_t causes = esp_sleep_get_wakeup_causes();
-
     if (causes == 0) {
         ESP_LOGI(TAG, "cold boot - RTC memory is empty, this is measurement #1");
     } else if (causes & BIT(ESP_SLEEP_WAKEUP_TIMER)) {
-        ESP_LOGI(TAG, "woke from deep sleep, measurement #%" PRIu32 " coming up",
-                 s_measurements + 1);
+        ESP_LOGI(TAG, "woke from deep sleep on the timer, measurement #%" PRIu32
+                      " coming up (causes 0x%" PRIx32 ")",
+                 s_measurements + 1, causes);
+    } else if (causes & BIT(ESP_SLEEP_WAKEUP_EXT1)) {
+        ESP_LOGI(TAG, "woke from deep sleep on /INT - K3 or a charger event");
     } else {
         ESP_LOGI(TAG, "woke from deep sleep for another reason (causes 0x%" PRIx32 ")",
                  causes);
@@ -638,17 +693,16 @@ static void log_boot_reason(void)
 
 void app_run(void)
 {
+#if APP_DEBUG_WAIT_FOR_MONITOR_MS
+    vTaskDelay(pdMS_TO_TICKS(APP_DEBUG_WAIT_FOR_MONITOR_MS));
+#endif
     ESP_LOGI(TAG, "soil sensor firmware, application build");
-    log_boot_reason();
+    const uint32_t wake_causes = esp_sleep_get_wakeup_causes();
+    log_boot_reason(wake_causes);
     ESP_LOGI(TAG, "measuring every %d s, publishing every %d measurements, "
                   "charge current %d mA",
              MEASUREMENT_INTERVAL_S, PUBLISH_EVERY_N_MEASUREMENTS,
              BATTERY_CHARGE_CURRENT_MA);
-
-    /* A pad held through the last sleep is frozen until something releases it,
-     * and a frozen pad ignores gpio_config(). Each driver releases its own pin
-     * in its init - see bq25186_init() - so there is nothing global to undo
-     * here on this target. */
 
     const esp_err_t err = init_drivers();
     if (err != ESP_OK) {
@@ -663,15 +717,55 @@ void app_run(void)
         /* Sleep anyway. Sitting here awake with a fault would drain the cell
          * faster than trying again in five minutes, and the next cycle is a
          * fresh boot - which is the cheapest recovery attempt available. */
-        enter_deep_sleep();
+        enter_deep_sleep(false);
 #endif
         return;
     }
 
+    s_force_report = read_charger_events();
+#if APP_K3_FEEDBACK_LED
+    if (s_force_report) {
+        const esp_err_t led_err = rgb_set(0, 255, 0);
+        ESP_LOGI(TAG, "K3 feedback: LED green for %d ms (%s)", APP_K3_FEEDBACK_MS,
+                 esp_err_to_name(led_err));
+        vTaskDelay(pdMS_TO_TICKS(APP_K3_FEEDBACK_MS));
+    }
+#endif
+
+    /* Measured on rev 0.2.0: after a K3 press during sleep the chip still woke
+     * on the timer, yet reported EXT1 next to TIMER - the LP IO latched the
+     * 128 us /INT pulse as a cause without it having triggered the wake. So
+     * TIMER wins: EXT1 counts as the reason only when it is the only one. */
+    const bool timer_wake = wake_causes & BIT(ESP_SLEEP_WAKEUP_TIMER);
+    const bool int_wake = (wake_causes & BIT(ESP_SLEEP_WAKEUP_EXT1)) && !timer_wake;
+    if (int_wake) {
+        s_int_wakes++;
+    }
+    if (s_force_report) {
+        s_k3_presses++;
+    }
+    if (wake_causes == 0) {
+        s_wake_reason = s_force_report ? "cold boot (K3 flag latched)" : "cold boot";
+    } else if (int_wake) {
+        s_wake_reason = s_force_report ? "K3 via /INT" : "/INT, charger event";
+    } else {
+        s_wake_reason = s_force_report ? "timer, K3 latched - the /INT pulse did not wake"
+                                       : "timer";
+    }
+
 #if APP_USE_DEEP_SLEEP
+    /* /INT also pulses for charger events - USB plugged or pulled, a fault.
+     * Those are logged above and are not worth a measurement: back to sleep
+     * until the one that was already due. */
+    const bool int_only = int_wake;
+    if (int_only && !s_force_report) {
+        ESP_LOGI(TAG, "/INT without a K3 press - charger event, not measuring");
+        enter_deep_sleep(true);
+    }
+
     /* Same predicate as measure_once() uses, one cycle ahead of the counter:
      * the radio has to be up before the sample exists. */
-    const bool publish_cycle = is_reporting_cycle(s_measurements + 1);
+    const bool publish_cycle = s_force_report || is_reporting_cycle(s_measurements + 1);
     if (publish_cycle) {
         start_network();
     }
@@ -684,7 +778,7 @@ void app_run(void)
     }
 #endif
 
-    enter_deep_sleep();
+    enter_deep_sleep(false);
 #else
     start_network();
     xTaskCreate(measure_task, "measure", MEASURE_TASK_STACK, NULL, MEASURE_TASK_PRIO,

@@ -50,32 +50,43 @@
  * means more capacitance and a lower voltage. Idle level of the PWM pin is
  * low, so the detector discharges and nothing flows between measurements.
  *
- * Everything below the pins - settle time, calibration, thresholds - was
- * measured on the rev 0.1.0 probe and is meaningless for the electrode. It
- * stays only so the application half keeps its shape until the soil bring-up
- * has produced real numbers. */
+ * Numbers from the rev 0.2.0 bring-up sweep (docs/hardware/hw-v0.2.0/
+ * bringup-v0.2.0.md §6). The output never falls below ~1.6 V: fully
+ * attenuated, the detector still sees the square wave's mean. */
 #define PIN_SOIL_MEAS       1   // ADC1 channel 1, peak detector output
 #define PIN_SOIL_PWM       14   // square wave to the electrode, low when idle
 
-#define SOIL_SETTLE_MS              100
-#define SOIL_ADC_SAMPLES            16      // averaged per reading
+/* 500 and 700 kHz gave the same air-to-hand swing (~440 mV); 500 kHz leaves
+ * ~200 mV more headroom above the 1.6 V floor, which wet soil will need.
+ * Tentative until the electrode has been in dry and wet soil. */
+#define SOIL_PWM_FREQ_HZ            500000
 
-/* Two-point calibration, docs/product-design.md §7. The probe's output falls as
- * the soil gets wetter, so dry has to be the larger number - soil_init()
- * rejects the other order rather than reporting a percentage derived from a
- * negative span.
+/* The soil driver borrows an LEDC timer and channel; assigned here so a
+ * second LEDC user cannot be handed the same pair. Expanded at the point of
+ * use, so config.h stays free of ESP-IDF headers. */
+#define SOIL_LEDC_TIMER             LEDC_TIMER_0
+#define SOIL_LEDC_CHANNEL           LEDC_CHANNEL_0
+
+/* The value the bring-up measured with: the detector's tau is 1 ms, so 30 ms
+ * is generous - shorten only after measuring that the reading does not
+ * move. */
+#define SOIL_SETTLE_MS              30
+#define SOIL_ADC_SAMPLES            32      // averaged per reading
+
+/* Two-point calibration, docs/product-design.md §7. The output falls as the
+ * soil gets wetter, so dry has to be the larger number - soil_init() rejects
+ * the other order rather than reporting a percentage derived from a negative
+ * span.
  *
- * Chosen rather than measured: 1.0 V counts as fully wet, 2.5 V and above as
- * fully dry. Both ends are clamped, so the probe reading 2736 mV in air simply
- * reads 0 %, and dunking it below 1.0 V reads 100 %. That is deliberate - the
- * scale is a gardening aid, and rounding the ends off costs nothing the number
- * was ever precise enough to say.
+ * Dry is the electrode in air at 500 kHz (2786 mV, ±2 mV over ten rounds),
+ * rounded up so air reads 0 %. Wet is a PLACEHOLDER: a hand gripping the
+ * spike gave ~2350 mV, wet soil will be lower, the floor is ~1.6 V; 1800 mV
+ * is a guess between them. Replace both with readings in dry and in
+ * saturated soil at working depth. Both ends are clamped.
  *
- * 1500 mV of span over 100 points means one percent is 15 mV, comfortably
- * above the probe's own noise. Worth revisiting with the probe actually in soil
- * at working depth: potting mix never reaches either end of this scale. */
-#define SOIL_CALIBRATION_DRY_MV     2500
-#define SOIL_CALIBRATION_WET_MV     1000
+ * 1000 mV of span is 10 mV per percent, five times the air noise. */
+#define SOIL_CALIBRATION_DRY_MV     2800
+#define SOIL_CALIBRATION_WET_MV     1800
 
 /* When the screen stops being black and starts being yellow, then red. These
  * are about the plant, not about the display, which is why they live here and
@@ -88,8 +99,9 @@
 #define SOIL_ALERT_PERCENT          20      // water it now
 
 /* How far the reading has to move before the screen is worth rewriting. One
- * percent is 15 mV on this scale, which is inside the probe's own noise - so
- * without a step here the displayed value jitters by a point and every jitter
+ * percent is 10 mV on this scale - above the noise in air, but the reading
+ * also moves with how firmly the soil packs around the spike - so without a
+ * step here the displayed value would jitter by a point and every jitter
  * would cost a full panel refresh. Two points is still finer than anyone reads
  * off a plant pot. Crossing a colour threshold redraws regardless. */
 #define SOIL_DISPLAY_STEP_PERCENT   2

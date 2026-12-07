@@ -186,7 +186,7 @@ helpers and ADC setup. In practice that layer dissolves into three places:
 | `bsp/` responsibility | Where it actually lives | Why |
 |---|---|---|
 | Pin definitions (`board.h`) | `main/config.h` | Keeps drivers board-agnostic. A `board.h` inside `components/` would let any driver reach for GPIO8 directly, and the layering is gone. |
-| Rail / power-switch helpers | Inside the driver that owns the rail | `soil/` owns `SOIL_POWER`, `eink/` owns `PAPER_POWER`, `battery/` owns `BAT_MEAS_EN`. Each can then guarantee its rail is off when its function returns — a promise no external helper can make. |
+| Rail / power-switch helpers | Inside the driver that owns the rail | `soil/` owns the electrode drive (PWM on `SOIL_PWM`, stopped low between readings), `eink/` owns `PAPER_POWER`, `battery/` owns `BAT_MEAS_EN`. Each can then guarantee its rail is off when its function returns — a promise no external helper can make. |
 | ADC channel setup | `main`, handed to drivers as a handle | See below. |
 
 So there is no `bsp/` component. Nothing is lost; the responsibilities just sit
@@ -289,16 +289,18 @@ hysteresis and the USB state to mean anything, and it lives in the application.
 Open: the divider ratio is still the nominal 2.0 — it wants calibrating against
 a multimeter (`BATTERY_DIVIDER_RATIO` in `config.h`).
 
-### `soil/` — capacitive probe ✅ implemented
+### `soil/` — capacitive electrode ✅ implemented (rev 0.2.0)
 
 ```c
-esp_err_t soil_init(const soil_config_t *config); // borrows the same ADC unit
+esp_err_t soil_init(const soil_config_t *config); // borrows the ADC unit and an LEDC timer/channel
 esp_err_t soil_read(soil_reading_t *out);         // millivolts and percent together
 esp_err_t soil_deinit(void);
 ```
 
-Same discipline as `battery/`: rail on, settle, average, rail off, error paths
-included. Millivolts and percentage come back together rather than from two
+Same discipline as `battery/`: drive on, settle, average, drive stopped low,
+error paths included. Since rev 0.2.0 there is no probe rail: a 500 kHz square
+wave drives the electrode in the spike and a peak detector feeds the ADC, so
+the output runs from ~1.6 V (wet) to ~2.8 V (air), not from 0 V. Millivolts and percentage come back together rather than from two
 functions, because the percentage depends on a calibration that is provisional
 and the raw value is what stays true — separating them invites reporting one
 without the other.
@@ -523,8 +525,8 @@ and so that unresolved hardware questions block as little as possible.
 | 5 | `soil/` | ✅ done — the wet calibration point is still a placeholder |
 | 6 | `eink/` | ✅ done — panel driver, both controllers, bring-up task |
 | 7 | App stage 1: measure + report | ✅ done — `main/app/`: the §2 sequence without sleep, on a one-minute timer, publishing to MQTT every cycle |
-| 8 | `/CE` control + the screen in the app | ✅ done — charging is enabled only while VIN is present (hardware README §4.2a), and the panel is redrawn when the picture would differ |
-| 9 | Deep sleep | ✅ done — measure once per boot, radio up only on a publish cycle, `/CE` held across sleep, LED dark and RMT released before it, RTC memory for what has to survive. **The sleep current still has to be measured** |
+| 8 | `/CE` control + the screen in the app | ✅ done — since rev 0.2.0 `/CE` has a pull-down and the firmware leaves it alone (charging follows VIN by itself); the panel is redrawn when the picture would differ |
+| 9 | Deep sleep | ✅ done — measure once per boot, radio up only on a publish cycle, no pin held across sleep, LED unpowered (Q3) and RMT released before it, RTC memory for what has to survive. **The sleep current still has to be measured** |
 | 10 | `FLAG0` in the app | The charger's latched events are invisible, and they clear on read - a sleeping device loses them unseen. Next |
 | 11 | RTC ring buffer + bundled publish | ✅ done — samples accumulate in RTC memory, the radio runs every 6th wake, and the buffer is cleared only on a PUBACK |
 | 12 | SNTP and timestamps | §5. Samples carry an age today, which is enough to place them but not to name a time |
