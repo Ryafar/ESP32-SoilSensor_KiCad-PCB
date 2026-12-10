@@ -46,7 +46,7 @@ holding `app_main()`. Inside it:
 main/
   main.c            app_main: picks which half of the firmware runs, nothing else
   config.h          pin map, thresholds, divider factor
-  secrets.h         WiFi and MQTT credentials - gitignored, template next to it
+  secrets.h         WiFi and MQTT defaults - gitignored, template next to it
   bringup/          hardware checks: does this board work at all
     bringup.c       their entry point: buses, drivers, task switches
   app/              the real firmware: state machine, board glue
@@ -55,6 +55,7 @@ main/
     app_display.c   when the panel gets redrawn, and powering it for that
     app_screen.c    what this device's screen looks like - layout, icons, colours
     app_sample.h    one cycle's readings, shared by everything above
+    app_settings.c  what the user decides: NVS, then secrets.h, then config.h
 ```
 
 The split between `bringup/` and `app/` is deliberate. Bring-up code answers

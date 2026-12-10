@@ -104,6 +104,9 @@ WAKE (RTC timer)  or  K3 / charger event (/INT on GPIO2)
   │     ├─ /INT but no K3 press ──► log, sleep until the measurement already due
   │     └─ K3 pressed ────────────► this cycle publishes and redraws, whatever
   │                                  the every-6th rule says
+  ├─ read the optional sensors that are switched on (§6.3): AHT20 air
+  │  temperature and humidity, TMP112 soil temperature ─── now, before the
+  │  radio and the panel warm the board
   ├─ read VBAT through the divider, read VIN_PGOOD
   │
   ├── VBAT < 3.3 V  and  no USB ───────────► LOW BATTERY  (§3.2)
@@ -116,8 +119,8 @@ WAKE (RTC timer)  or  K3 / charger event (/INT on GPIO2)
   │
   └── VBAT ok ─────────────────────────────► MEASURE
            ├─ soil: rail on, settle, average, rail off
-           ├─ append {timestamp, soil_mv, soil_pct, vbat_mv, charging} to the
-           │  RTC ring buffer
+           ├─ append {timestamp, soil_mv, soil_pct, vbat_mv, charging, and the
+           │  optional readings} to the RTC ring buffer
            ├─ wake_count++
            │
            ├─ every 6th wake ─────────────► PUBLISH
@@ -270,10 +273,11 @@ The device publishes Home Assistant discovery configuration on its first MQTT
 connection after a cold boot, so the entities appear without anything being
 configured by hand:
 
-* soil moisture (%)
+* soil moisture (%), and the probe voltage it is derived from
 * battery voltage (V)
 * charging state
 * signal strength, as a diagnostic
+* soil temperature, air temperature, air humidity, if switched on (§6.3)
 
 ### 6.2 What a bundle looks like, and the limitation
 
@@ -303,6 +307,42 @@ Each bundle entry carries `age_s` rather than a timestamp. There is no SNTP yet,
 so an absolute time would be seconds since this board last cold-booted, which no
 consumer can interpret; an age can be subtracted from the time of receipt and is
 correct whether or not a clock was ever synchronised.
+
+### 6.3 Optional sensors
+
+Since rev 0.2.0 the board carries two sensors that are optional:
+
+| Setting | Part | Payload fields | Entities |
+|---|---|---|---|
+| soil temperature | TMP112 at the spike tip | `soil_temp_c` | Soil temperature |
+| air | AHT20 on the board | `air_temp_c`, `air_rh` | Air temperature, Air humidity |
+
+Each is a switch with three outcomes, and they are deliberately different:
+
+* **Off:** not read, the field is absent from the payload, and the entity is
+  removed from Home Assistant with an empty retained discovery message. A board
+  without the spike, or a user who does not want the entities, gets a device
+  that does not pretend to have them.
+* **On, reading failed:** the field is `null`, and Home Assistant shows
+  "unknown". The cycle carries on regardless: a broken trace in the spike must
+  not cost the moisture reading or the deep sleep.
+* **On, reading ok:** the value, in °C or %RH with two decimals. Those are the
+  sensors' own hundredths, not the precision of the reading.
+
+Both are read right after waking, before WiFi and the panel. The reason was
+measured on rev 0.2.0 (bring-up §8): with the board running continuously, the
+AHT20 reads ~3.7 °C above the room. Its humidity is correct for that warmer air,
+so it is too low for the room. The heat comes from the ESP32, the radio and the
+charger, so the only firmware lever is reading early. While charging, the
+charger keeps warming the board even through deep sleep, so air readings with
+`charging: true` will read high. How far off they are in normal operation,
+asleep between readings, still has to be measured.
+
+The defaults are `DEFAULT_SENSOR_*` in `main/config.h`, read by
+`main/app/app_settings.c`. Setup mode (§8) will make them a per-device
+setting. A changed setting takes effect after a reboot, which is also when the
+discovery messages are sent again, so the entities and the payload always
+agree.
 
 ---
 
@@ -351,13 +391,221 @@ numbers.
 
 ---
 
-## 8. Open decisions
+## 8. Setup mode
 
-* **How calibration gets into NVS.** A bring-up task that writes it, a
-  serial command. Not SW3: it sits on the charger's TS/MR pin, not on the MCU,
-  and its long press is ship mode.
-  Until one exists, the values are compile-time constants.
-* **Wet calibration point** — needs the probe in water at working depth.
+Status: step 1 of §8.8 implemented - every setting below is loaded from NVS,
+falling back to `main/secrets.h` (network) and `main/config.h` (everything
+else), and the log names the source of each value. Nothing writes NVS yet; that
+is the setup page, step 2. Everything a user decides about the device is to be
+set from a phone, with nothing installed on it, using a QR code on the e-paper
+screen.
+
+The goal is a device that can be handed to someone else: it arrives switched
+off with its setup screen already on the glass, and one button press and one
+camera scan later it is either in their Home Assistant or running as a
+stand-alone moisture display.
+
+### 8.1 How it starts
+
+| Trigger | When |
+|---|---|
+| **Out of the box** | The device was shipped in ship mode with the setup screen already drawn (§8.2). Holding K3 or plugging in USB powers it up, it finds no settings, and setup starts at once. |
+| **First start** | No settings saved in NVS, and none compiled in. The device goes straight into setup, with no button needed. |
+| **K3, then K2** | K3 wakes the board (it is the only button that can, §2). While the LED shows the setup window, **K2 held for 3 s** starts setup. |
+
+Why K2 cannot do this alone: it is on GPIO9, which is not an LP GPIO, so it
+cannot wake deep sleep. It is also a strapping pin, so held low at power-on
+or a hard reset the chip starts the ROM download mode instead of the firmware.
+K2 is only ever read while the firmware is already running. The two-button
+sequence also makes an accidental start unlikely. Whether K2 held *during* the
+K3 wake would work too depends on whether the strap is re-sampled on a
+deep-sleep wake; untested, so not relied on.
+
+The setup window opens only on a K3 wake, never on a timer wake, so it costs
+nothing in normal operation. Its length and LED colour are an open point
+(§8.7).
+
+A build whose `secrets.h` carries WiFi and MQTT credentials counts as
+configured. Development boards therefore keep working as they do today, and
+setup only starts by itself on a board flashed without them.
+
+### 8.2 Preparing a device for shipping
+
+1. Flash the firmware without credentials in `secrets.h`.
+2. On first boot the device finds no settings. It generates its setup password
+   (§8.3), stores it in NVS, and draws the setup screen: QR code, access point
+   name, password, and "Hold the button to start".
+3. It enters ship mode. The BATFET opens, the cell is disconnected, and the
+   board draws essentially nothing in storage.
+
+If USB is still plugged in at step 3, ship mode is refused (§3.2). The firmware
+then sleeps with only the `/INT` wake armed. Unplugging USB is a charger event
+that pulses `/INT`, and on that wake, with VIN gone, it enters ship mode.
+
+Three properties of the board make this work without any extra part:
+
+* **E-paper keeps its image with no power.** The QR code drawn before shipping
+  is still on the glass when the box is opened, months later.
+* **Ship mode keeps the cell from draining in storage.** Deep sleep would cost
+  ~0.24 mAh a day (§3.5). Ship mode costs essentially nothing.
+* **K3 is the button that ends ship mode.** The charger leaves ship mode on a
+  press of its TS/MR pin, which is where K3 sits, or when VIN appears. "Hold
+  the button to start" is therefore exactly what the hardware does anyway.
+
+### 8.3 What the user sees
+
+1. The device opens its own access point `SoilSensor-xxxxxx` (the last three MAC
+   bytes, the same suffix as the MQTT device id), WPA2-protected.
+2. **The password is per device, not per session.** It is generated on first
+   start and stored in NVS, because a QR code drawn before shipping has to stay
+   valid however long the box sits on a shelf. After every successful save a
+   new one is generated. A QR code someone photographed, or the one on the
+   packaging, then does not open the next setup session.
+3. The screen shows a QR code in the standard WiFi format
+   (`WIFI:T:WPA;S:<ssid>;P:<password>;;`), and below it the SSID, the password
+   and `http://192.168.4.1` as text, for phones whose camera does not read QR
+   codes, plus "Hold the button to start", because this is also the screen the
+   box is opened to. Black on white: the panel's sharpest contrast, and it stays
+   readable with the rail off.
+4. Scanning joins the phone to the access point. A DNS server answering every
+   name with 192.168.4.1 makes the phone open the setup page by itself, the way
+   a hotel WiFi login does. If it does not, the URL works.
+5. The page is one form served from flash. It references nothing external,
+   because a phone on the device's access point has no internet.
+6. **Save** validates the form, writes NVS, shows "saved" on the page and the
+   screen, and restarts the device into normal operation.
+
+### 8.4 What can be set
+
+| Group | Setting | Default | Limits |
+|---|---|---|---|
+| Network | WiFi SSID, password | – | 1–32, 8–63 characters (open networks: empty password) |
+| | MQTT host, port | –, 1883 | host required, port 1–65535 |
+| | MQTT user, password | empty = anonymous | ≤ 64 characters |
+| | **Use without WiFi** | off | a button: saves offline mode (§8.5) instead of WiFi and MQTT |
+| Identity | Device name | "Soil Sensor" | 1–32 characters |
+| Measurements | Soil temperature, air (§6.3) | on, on | on/off |
+| Timing | Measurement interval | 5 min | 1–60 min |
+| | Publish every n-th measurement | 6 | 1–12 |
+| Hardware | Battery capacity | 500 mAh | 100–2000 mAh, charge current = 0.5 C, capped at 1000 mA |
+| Calibration | Soil dry and wet point | `config.h` | in mV, with a **measure now** button next to each that reads the probe live |
+| Maintenance | – | – | shows firmware version and MAC; **factory reset** clears NVS |
+
+Decisions behind the table:
+
+* **The device name is only a label.** It becomes the Home Assistant device
+  name. The MQTT topic and the entity ids stay derived from the MAC, so renaming
+  never creates a second device or orphans the history.
+* **Soil moisture and the battery have no switch.** Moisture is what the device
+  is for, and the battery reading decides whether anything else may run (§2).
+* **The display type is not a setting.** Which controller is compiled in is a
+  build-time choice (`eink_panel.h`, firmware-architecture.md), because it sets
+  the framebuffer format. Making it selectable would mean carrying both drivers
+  and a per-pixel branch, and boards with different panels are not planned.
+* **The page shows the battery cost of the timing it is given**, as an
+  estimated runtime on the configured cell, because interval and publish
+  divisor are the two settings that decide whether the cell lasts weeks or
+  days (§3.5).
+* **"Measure now" makes calibration a setup task.** The probe goes in water,
+  the button is pressed, the value lands in the form. This replaces the
+  open question of how calibration gets into NVS.
+* **Passwords are never sent back to the page.** Their fields show "unchanged"
+  and are kept unless something is typed.
+
+### 8.5 How it ends
+
+* **Saved:** restart into normal operation. The discovery messages are resent
+  on the first publish afterwards, so a renamed device or a switched-off
+  sensor shows up in Home Assistant at once. A software restart keeps RTC
+  memory, so this cannot rely on the "discovery sent" flag being cleared.
+  Saving increments a settings generation number in NVS, and discovery is
+  resent whenever it differs from the one in RTC memory.
+* **Use without WiFi:** saved like any other setting, then restart into
+  offline mode.
+* **Timeout, 10 minutes without a saved form:** the access point goes down and
+  nothing changes. A configured device goes back to its normal cycle. An
+  unconfigured one runs in offline mode until setup is started again.
+* **Interrupted** (cell pulled, reset): nothing was written until Save, so the
+  old settings stand.
+
+**Offline mode** is the normal cycle of §2 without the radio: measure, draw,
+sleep. It is a stand-alone moisture display.
+
+| | Offline | With WiFi |
+|---|---|---|
+| Measuring and display | yes | yes |
+| MQTT / Home Assistant | – | yes |
+| Battery life | much longer: the radio is the dominant cost (§3.5) | as budgeted |
+| Changing settings | K3, then K2 | K3, then K2 |
+
+Without a publish cycle the screen still needs a cadence. It keeps the one it
+has now, redrawing every n-th measurement and only when the picture differs, so
+offline mode costs the display exactly what the WiFi mode does.
+
+### 8.6 Cost and security
+
+* The access point draws roughly 100 mA, so a full 10-minute session is
+  ~17 mAh, about 3 % of the 500 mAh cell. It only runs when someone asked for
+  it.
+* The access point password is per device and replaced after every successful
+  setup. While the device is unconfigured it is on the display, so anyone who
+  sees the device before it is set up can join its access point. That is
+  accepted: the access point only runs for 10 minutes, and only after someone
+  pressed the button or plugged in USB. Standing in front of the device is the
+  right level of protection for a plant sensor.
+* WiFi and MQTT passwords are stored in NVS in plain text. Encrypting NVS needs
+  flash encryption, which is out of scope. Anyone with the board and a USB
+  cable can read them, as they can read `secrets.h` from the firmware today.
+
+### 8.7 Open points
+
+* **The setup window after K3:** its length (3 s proposed) and how the LED
+  shows it. It adds that much awake time to every K3 press, not to timer wakes.
+* **Whether unplugging USB wakes the board through `/INT`** (§8.2). It is a
+  charger event and should pulse `/INT`; untested.
+* **How long K3 has to be held to end ship mode.** A charger datasheet value. It
+  goes into the "Hold the button to start" text on the screen, ideally as a
+  number of seconds.
+* **Captive-portal behaviour** differs between iOS and Android versions. If the
+  page does not open by itself, the URL under the QR code is the fallback; the
+  exact behaviour can only be tested on real phones.
+* **Whether setup also offers firmware update** (upload a `.bin` on the same
+  page). Useful, but it doubles the flash layout to two OTA slots and is a
+  separate decision.
+
+### 8.8 Implementation order
+
+Each step ends with something that can be tried on the board.
+
+1. ✅ **Settings in NVS.** `app_settings.c` loads and saves, falling back to
+   `config.h` and `secrets.h`. Test: the log says where each value came from,
+   and the device behaves as before. A device that is not configured (no
+   network, no offline choice) already runs without the radio and does not
+   buffer samples nobody will collect.
+2. **Access point and setup page**, started by a bench switch for now. Test:
+   join `SoilSensor-xxxxxx` by hand, open `http://192.168.4.1`, save, and the
+   device restarts with the new values.
+3. **QR code on the display.** Test: the phone camera joins the access point.
+4. **Offline mode** and the "Use without WiFi" button. Test: no radio in the
+   log, the screen still updates.
+5. **First start → setup screen → ship mode** (§8.2). Test: erase the flash,
+   watch it draw the screen and switch itself off, wake it with K3.
+6. **K3 then K2, captive portal, and the extras** ("measure now", battery
+   estimate, factory reset).
+
+Where the code goes: `main/app/app_settings.c` loads and saves the settings in
+NVS; `main/app/app_setup.c` handles the access
+point, DNS and HTTP server; `main/app/app_screen.c` draws the setup screen. The
+QR code comes from the `espressif/qrcode` component and is drawn with the
+canvas's `fill_rect`, so `components/eink` does not change.
+
+---
+
+## 9. Open decisions
+
+* **Wet calibration point.** Setup mode's "measure now" (§8.4) is how it will
+  get into NVS; it still needs the probe in water at working depth. Until then
+  the values are compile-time constants.
 * **What the display shows in CHARGE WAIT** versus a normal low battery, and
   whether the difference is worth a refresh.
 * **Measurement interval under charge.** While on USB the energy argument

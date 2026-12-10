@@ -165,6 +165,15 @@
 #define TMP112_I2C_ADDR     0x48    // soil temperature, spike tip (ADD0 = GND)
 #define AHT20_I2C_ADDR      0x38    // air temperature / humidity
 
+/* --- Optional sensors ---------------------------------------------------- */
+/* Defaults only: main/app/app_settings.c starts from these, and setup mode will
+ * override them from NVS. Off means not read, not published and removed from
+ * Home Assistant - for a board without the spike, or a user who does not want
+ * the entities. A sensor that is on but does not answer reports null instead
+ * of stopping the cycle. */
+#define DEFAULT_SENSOR_SOIL_TEMPERATURE 1   // TMP112 at the spike tip
+#define DEFAULT_SENSOR_AIR              1   // AHT20, temperature + humidity
+
 /* --- Charger configuration ----------------------------------------------- */
 /* The 10 mA reset default must be overwritten, and the charger watchdog reverts
  * every register after 160 s without an I2C transaction - so this is rewritten

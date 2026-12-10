@@ -16,6 +16,8 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 typedef struct {
     uint32_t sequence;  // measurements since the last cold boot, 1 for the first
@@ -25,4 +27,22 @@ typedef struct {
     int battery_mv;     // -1 when the reading failed
     bool usb_present;   // charger reports VIN good
     bool charging;      // charger reports a charge in progress
+
+    /* The optional sensors, in hundredths. A flag rather than a sentinel
+     * because every integer is a valid temperature. false covers both
+     * "switched off" and "switched on but did not answer"; which of the two
+     * is a setting, and app_settings() says so. */
+    bool has_soil_temp;
+    int32_t soil_temp_centi_c;
+    bool has_air;
+    int32_t air_temp_centi_c;
+    int32_t air_rh_centi_pct;
 } app_sample_t;
+
+/* "-1.05" from -105. For log lines and JSON alike, so neither needs float
+ * formatting and both print the value the sensor actually reported. */
+static inline int app_format_centi(char *out, size_t len, int32_t centi)
+{
+    return snprintf(out, len, "%s%ld.%02ld", centi < 0 ? "-" : "",
+                    (long)(labs(centi) / 100), (long)(labs(centi) % 100));
+}

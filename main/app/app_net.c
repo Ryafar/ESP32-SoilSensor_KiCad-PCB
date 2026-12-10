@@ -14,11 +14,9 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 #include "mqtt_client.h"
-#include "nvs_flash.h"
 
 #include "app_buffer.h"
-#include "config.h"
-#include "secrets.h"
+#include "app_settings.h"
 
 static const char *TAG = "app_net";
 
@@ -59,13 +57,18 @@ static const char *TAG = "app_net";
  * between cycles disconnects ungracefully by design, so a last will would
  * publish "offline" on almost every cycle and the availability state would say
  * nothing about the device. A timeout does. */
-#define EXPIRE_AFTER_S (3 * MEASUREMENT_INTERVAL_S * PUBLISH_EVERY_N_MEASUREMENTS)
+static uint32_t expire_after_s(void)
+{
+    return 3 * app_settings()->interval_s * app_settings()->publish_every;
+}
 
 /* An empty credential means "anonymous", which esp-mqtt expresses as NULL, not
  * as an empty string - handing it "" makes it send a zero-length username, and
- * a broker that allows anonymous access can still reject that. sizeof works
- * here because these are string literals from secrets.h: sizeof("") is 1. */
-#define OPTIONAL_CREDENTIAL(s) (sizeof(s) > 1 ? (s) : NULL)
+ * a broker that allows anonymous access can still reject that. */
+static const char *optional_credential(const char *s)
+{
+    return s[0] != '\0' ? s : NULL;
+}
 
 /* Topic and payload buffers. The state payload is seven fixed fields, the
  * discovery payloads are the longest thing here - one device block plus one
@@ -74,9 +77,10 @@ static const char *TAG = "app_net";
 #define DISCOVERY_PAYLOAD_LEN 768
 
 /* The state payload carries the newest reading plus the whole buffered bundle.
- * A bundle entry is about 70 characters, APP_BUFFER_SLOTS of them is under
- * 1.8 kB, and the rest is the fixed head - 3 kB leaves room. Every write is a
- * bounded snprintf and the bundle stops early rather than overflowing.
+ * A bundle entry is about 125 characters with both optional sensors on,
+ * APP_BUFFER_SLOTS of them is about 3 kB, and the rest is the fixed head -
+ * 4 kB leaves room. Every write is a bounded snprintf and the bundle stops
+ * early rather than overflowing.
  *
  * It lives in .bss, not on the stack, and that is not a style choice: with deep
  * sleep the whole sequence runs on the main task, and 3 kB of payload plus a
@@ -85,7 +89,7 @@ static const char *TAG = "app_net";
  * its cost is visible in the link map instead of depending on which task
  * happens to call. Single-threaded by construction - one panel, one radio, one
  * sequence - so sharing one buffer is safe. */
-#define STATE_PAYLOAD_LEN 3072
+#define STATE_PAYLOAD_LEN 4096
 
 /* esp-mqtt's default outbox buffer is 1 kB, which a full bundle exceeds - and
  * the failure mode is a publish that silently never goes out. Sized from the
@@ -96,10 +100,14 @@ static EventGroupHandle_t s_events;
 static esp_mqtt_client_handle_t s_mqtt;
 static bool s_mqtt_connected;
 /* Survives deep sleep: the discovery configuration is retained on the broker,
- * so re-sending it on every wake would be five needless publishes a cycle.
- * Cleared only by a cold boot, which is exactly when Home Assistant might have
- * been restarted or the payload changed. */
+ * so re-sending it on every wake would be needless publishes a cycle.
+ *
+ * Cleared by a cold boot, which is exactly when Home Assistant might have been
+ * restarted or the payload changed - and resent whenever the settings
+ * generation moved on, because saving in setup mode ends in a software
+ * restart, which keeps RTC memory (product design §8.5). */
 static RTC_DATA_ATTR bool s_discovery_sent;
+static RTC_DATA_ATTR uint32_t s_discovery_generation;
 static int s_wifi_attempts;
 
 /* Derived from the station MAC, so two boards on the same broker do not fight
@@ -152,7 +160,7 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
 
     switch ((esp_mqtt_event_id_t)id) {
     case MQTT_EVENT_CONNECTED:
-        ESP_LOGI(TAG, "MQTT connected to %s", SECRET_MQTT_URI);
+        ESP_LOGI(TAG, "MQTT connected to %s", app_settings()->mqtt_uri);
         s_mqtt_connected = true;
         xEventGroupSetBits(s_events, CONNECTED_BIT);
         break;
@@ -175,12 +183,12 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
             /* The socket errno is a plain errno, not an esp_err_t - printing it
              * through esp_err_to_name() turns 0 into a cheerful "ESP_OK" next
              * to a failure. 113/118 is "no route": wrong broker address in
-             * secrets.h, or no association yet. */
+             * the settings, or no association yet. */
             ESP_LOGE(TAG, "MQTT transport error: socket errno %d, esp-tls %s "
                           "(stack 0x%x) - broker %s",
                      event->error_handle->esp_transport_sock_errno,
                      esp_err_to_name(event->error_handle->esp_tls_last_esp_err),
-                     event->error_handle->esp_tls_stack_err, SECRET_MQTT_URI);
+                     event->error_handle->esp_tls_stack_err, app_settings()->mqtt_uri);
         } else if (event->error_handle->error_type == MQTT_ERROR_TYPE_CONNECTION_REFUSED) {
             ESP_LOGE(TAG, "broker refused the connection, code %d - usually "
                           "credentials or anonymous access being off",
@@ -190,19 +198,6 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
     default:
         break;
     }
-}
-
-static esp_err_t init_nvs(void)
-{
-    esp_err_t err = nvs_flash_init();
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        /* The WiFi driver keeps its RF calibration here, so an unusable NVS has
-         * to be erased rather than worked around. */
-        ESP_LOGW(TAG, "NVS unusable, erasing it - RF calibration will be redone");
-        ESP_RETURN_ON_ERROR(nvs_flash_erase(), TAG, "nvs erase failed");
-        err = nvs_flash_init();
-    }
-    return err;
 }
 
 static void build_identity(void)
@@ -217,7 +212,6 @@ static void build_identity(void)
 
 static esp_err_t start_wifi(void)
 {
-    ESP_RETURN_ON_ERROR(init_nvs(), TAG, "nvs init failed");
     ESP_RETURN_ON_ERROR(esp_netif_init(), TAG, "netif init failed");
     ESP_RETURN_ON_ERROR(esp_event_loop_create_default(), TAG, "event loop failed");
     ESP_RETURN_ON_FALSE(esp_netif_create_default_wifi_sta() != NULL, ESP_FAIL, TAG,
@@ -232,13 +226,19 @@ static esp_err_t start_wifi(void)
                                                             wifi_event_handler, NULL, NULL),
                         TAG, "ip handler failed");
 
+    /* Copied in rather than initialised from literals: the credentials are
+     * settings now, and wifi_config_t holds fixed arrays. An empty password
+     * is an open network, which a WPA2 threshold would refuse to join. */
+    const app_settings_t *settings = app_settings();
     wifi_config_t wifi_config = {
         .sta = {
-            .ssid = SECRET_WIFI_SSID,
-            .password = SECRET_WIFI_PASSWORD,
-            .threshold.authmode = WIFI_AUTH_WPA2_PSK,
+            .threshold.authmode = settings->wifi_password[0] != '\0' ? WIFI_AUTH_WPA2_PSK
+                                                                     : WIFI_AUTH_OPEN,
         },
     };
+    strlcpy((char *)wifi_config.sta.ssid, settings->wifi_ssid, sizeof(wifi_config.sta.ssid));
+    strlcpy((char *)wifi_config.sta.password, settings->wifi_password,
+            sizeof(wifi_config.sta.password));
     ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_STA), TAG, "set mode failed");
     ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_STA, &wifi_config), TAG,
                         "set config failed");
@@ -249,9 +249,10 @@ static esp_err_t start_wifi(void)
 static esp_err_t start_mqtt(void)
 {
     const esp_mqtt_client_config_t config = {
-        .broker.address.uri = SECRET_MQTT_URI,
-        .credentials.username = OPTIONAL_CREDENTIAL(SECRET_MQTT_USERNAME),
-        .credentials.authentication.password = OPTIONAL_CREDENTIAL(SECRET_MQTT_PASSWORD),
+        .broker.address.uri = app_settings()->mqtt_uri,
+        .credentials.username = optional_credential(app_settings()->mqtt_username),
+        .credentials.authentication.password =
+            optional_credential(app_settings()->mqtt_password),
         /* No last will. A device that deep-sleeps between cycles always
          * disconnects ungracefully, so a will would fire on nearly every cycle
          * and mean nothing; EXPIRE_AFTER_S in the discovery payload is what
@@ -290,17 +291,17 @@ static esp_err_t publish_discovery_entity(const char *object_id, const char *com
         "\"unique_id\":\"%s_%s\","
         "\"state_topic\":\"%s\","
         "\"json_attributes_topic\":\"%s\","
-        "\"expire_after\":%d,"
+        "\"expire_after\":%" PRIu32 ","
         "%s"
         "\"device\":{"
         "\"identifiers\":[\"%s\"],"
-        "\"name\":\"Soil Sensor\","
+        "\"name\":\"%s\","
         "\"model\":\"SoilSensor rev0.1.0\","
         "\"manufacturer\":\"Ryafar\""
         "}"
         "}",
-        name, s_device_id, object_id, s_topic_state, s_topic_state, EXPIRE_AFTER_S,
-        extra, s_device_id);
+        name, s_device_id, object_id, s_topic_state, s_topic_state, expire_after_s(),
+        extra, s_device_id, app_settings()->device_name);
     ESP_RETURN_ON_FALSE(written > 0 && written < DISCOVERY_PAYLOAD_LEN, ESP_ERR_NO_MEM, TAG,
                         "discovery payload for %s does not fit", object_id);
 
@@ -312,8 +313,70 @@ static esp_err_t publish_discovery_entity(const char *object_id, const char *com
     return ESP_OK;
 }
 
+/* A switched-off sensor's entity is deleted, not left behind: an empty
+ * retained message on its config topic is how Home Assistant is told to
+ * remove it. Sent on every cold boot like the rest of discovery, so switching
+ * a sensor off in setup (which reboots) takes the entity away. */
+static esp_err_t remove_discovery_entity(const char *object_id, const char *component)
+{
+    snprintf(s_discovery_topic, TOPIC_LEN, "%s/%s/%s/%s/config", DISCOVERY_PREFIX,
+             component, s_device_id, object_id);
+    const int id = esp_mqtt_client_publish(s_mqtt, s_discovery_topic, "", 0, 1, 1);
+    ESP_RETURN_ON_FALSE(id >= 0, ESP_FAIL, TAG, "discovery removal for %s failed",
+                        object_id);
+    return ESP_OK;
+}
+
+/* The optional sensors. A null value (sensor on, reading failed) renders as
+ * None, which Home Assistant shows as "unknown" rather than as a number. */
+static esp_err_t publish_optional_discovery(void)
+{
+    const app_settings_t *settings = app_settings();
+
+    if (settings->soil_temperature) {
+        ESP_RETURN_ON_ERROR(publish_discovery_entity(
+            "soil_temperature", "sensor", "Soil temperature",
+            "\"device_class\":\"temperature\","
+            "\"unit_of_measurement\":\"°C\","
+            "\"state_class\":\"measurement\","
+            "\"suggested_display_precision\":1,"
+            "\"value_template\":\"{{ value_json.soil_temp_c }}\","),
+            TAG, "soil temperature discovery");
+    } else {
+        ESP_RETURN_ON_ERROR(remove_discovery_entity("soil_temperature", "sensor"), TAG,
+                            "soil temperature removal");
+    }
+
+    if (settings->air) {
+        ESP_RETURN_ON_ERROR(publish_discovery_entity(
+            "air_temperature", "sensor", "Air temperature",
+            "\"device_class\":\"temperature\","
+            "\"unit_of_measurement\":\"°C\","
+            "\"state_class\":\"measurement\","
+            "\"suggested_display_precision\":1,"
+            "\"value_template\":\"{{ value_json.air_temp_c }}\","),
+            TAG, "air temperature discovery");
+        ESP_RETURN_ON_ERROR(publish_discovery_entity(
+            "air_humidity", "sensor", "Air humidity",
+            "\"device_class\":\"humidity\","
+            "\"unit_of_measurement\":\"%\","
+            "\"state_class\":\"measurement\","
+            "\"suggested_display_precision\":0,"
+            "\"value_template\":\"{{ value_json.air_rh }}\","),
+            TAG, "air humidity discovery");
+    } else {
+        ESP_RETURN_ON_ERROR(remove_discovery_entity("air_temperature", "sensor"), TAG,
+                            "air temperature removal");
+        ESP_RETURN_ON_ERROR(remove_discovery_entity("air_humidity", "sensor"), TAG,
+                            "air humidity removal");
+    }
+    return ESP_OK;
+}
+
 static esp_err_t publish_discovery(void)
 {
+    ESP_RETURN_ON_ERROR(publish_optional_discovery(), TAG, "optional sensors");
+
     ESP_RETURN_ON_ERROR(publish_discovery_entity(
         "soil", "sensor", "Soil moisture",
         "\"unit_of_measurement\":\"%\","
@@ -403,18 +466,79 @@ bool app_net_is_connected(void)
  *
  * Returns the number of characters written, or a negative value if it did not
  * fit - the caller stops the bundle there rather than truncating JSON. */
+/* `,"name":12.34` or `,"name":null`. */
+static int append_centi(char *out, size_t room, const char *name, bool valid, int32_t centi)
+{
+    if (!valid) {
+        return snprintf(out, room, ",\"%s\":null", name);
+    }
+    char value[16];
+    app_format_centi(value, sizeof(value), centi);
+    return snprintf(out, room, ",\"%s\":%s", name, value);
+}
+
+/* The optional sensors' fields, each preceded by a comma. A switched-off
+ * sensor is left out entirely - its entity no longer exists, so there is
+ * nothing to feed - while one that is on but failed says null, which is the
+ * honest answer to "what is the soil temperature" when the part did not
+ * reply. Returns the characters written, or -1 if they did not fit. */
+static int append_optional(char *out, size_t room, const app_sample_t *sample)
+{
+    const app_settings_t *settings = app_settings();
+    size_t at = 0;
+    int n = 0;
+
+    if (settings->soil_temperature) {
+        n = append_centi(out + at, room - at, "soil_temp_c", sample->has_soil_temp,
+                         sample->soil_temp_centi_c);
+        if (n < 0 || (size_t)n >= room - at) {
+            return -1;
+        }
+        at += n;
+    }
+    if (settings->air) {
+        n = append_centi(out + at, room - at, "air_temp_c", sample->has_air,
+                         sample->air_temp_centi_c);
+        if (n < 0 || (size_t)n >= room - at) {
+            return -1;
+        }
+        at += n;
+        n = append_centi(out + at, room - at, "air_rh", sample->has_air,
+                         sample->air_rh_centi_pct);
+        if (n < 0 || (size_t)n >= room - at) {
+            return -1;
+        }
+        at += n;
+    }
+    return (int)at;
+}
+
 static int append_sample(char *out, size_t room, const app_sample_t *sample, uint32_t now_s)
 {
     const uint32_t age_s = now_s >= sample->taken_at_s ? now_s - sample->taken_at_s : 0;
 
-    const int written = snprintf(out, room,
+    int at = snprintf(out, room,
         "{\"seq\":%" PRIu32 ",\"age_s\":%" PRIu32 ",\"soil_mv\":%d,"
-        "\"soil_pct\":%d,\"vbat_mv\":%d,\"charging\":%s,\"usb\":%s}",
+        "\"soil_pct\":%d,\"vbat_mv\":%d,\"charging\":%s,\"usb\":%s",
         sample->sequence, age_s, sample->soil_mv, sample->soil_percent,
         sample->battery_mv, sample->charging ? "true" : "false",
         sample->usb_present ? "true" : "false");
+    if (at <= 0 || (size_t)at >= room) {
+        return -1;
+    }
 
-    return (written > 0 && (size_t)written < room) ? written : -1;
+    const int optional = append_optional(out + at, room - at, sample);
+    if (optional < 0) {
+        return -1;
+    }
+    at += optional;
+
+    if ((size_t)at + 1 >= room) {
+        return -1;
+    }
+    out[at++] = '}';
+    out[at] = '\0';
+    return at;
 }
 
 esp_err_t app_net_publish(const app_sample_t *samples, size_t count)
@@ -438,11 +562,13 @@ esp_err_t app_net_publish(const app_sample_t *samples, size_t count)
         }
     }
 
-    if (!s_discovery_sent) {
-        /* Once per cold boot, and before the first state message, so Home
-         * Assistant has somewhere to put the value it is about to receive. */
+    if (!s_discovery_sent || s_discovery_generation != app_settings()->generation) {
+        /* Once per cold boot and once per saved settings generation, and
+         * before the first state message, so Home Assistant has somewhere to
+         * put the value it is about to receive. */
         ESP_RETURN_ON_ERROR(publish_discovery(), TAG, "discovery failed");
         s_discovery_sent = true;
+        s_discovery_generation = app_settings()->generation;
     }
 
     wifi_ap_record_t ap = {0};
@@ -457,13 +583,22 @@ esp_err_t app_net_publish(const app_sample_t *samples, size_t count)
     char *const payload = s_payload;
     int at = snprintf(payload, STATE_PAYLOAD_LEN,
         "{\"seq\":%" PRIu32 ",\"soil_mv\":%d,\"soil_pct\":%d,\"vbat_mv\":%d,"
-        "\"charging\":%s,\"usb\":%s,\"rssi\":%d,\"buffered\":%u,"
-        "\"dropped\":%" PRIu32 ",\"samples\":[",
+        "\"charging\":%s,\"usb\":%s",
         newest->sequence, newest->soil_mv, newest->soil_percent, newest->battery_mv,
-        newest->charging ? "true" : "false", newest->usb_present ? "true" : "false",
-        rssi, (unsigned)count, app_buffer_dropped());
+        newest->charging ? "true" : "false", newest->usb_present ? "true" : "false");
     ESP_RETURN_ON_FALSE(at > 0 && at < STATE_PAYLOAD_LEN, ESP_ERR_NO_MEM, TAG,
                         "state payload does not fit");
+
+    const int optional = append_optional(payload + at, STATE_PAYLOAD_LEN - at, newest);
+    ESP_RETURN_ON_FALSE(optional >= 0, ESP_ERR_NO_MEM, TAG, "state payload does not fit");
+    at += optional;
+
+    const int tail = snprintf(payload + at, STATE_PAYLOAD_LEN - at,
+        ",\"rssi\":%d,\"buffered\":%u,\"dropped\":%" PRIu32 ",\"samples\":[",
+        rssi, (unsigned)count, app_buffer_dropped());
+    ESP_RETURN_ON_FALSE(tail > 0 && at + tail < STATE_PAYLOAD_LEN, ESP_ERR_NO_MEM, TAG,
+                        "state payload does not fit");
+    at += tail;
 
     size_t included = 0;
     for (size_t i = 0; i < count; i++) {

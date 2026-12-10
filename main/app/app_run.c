@@ -16,11 +16,8 @@
  * differs. That is the bench mode, and it exists because a USB serial console
  * does not survive deep sleep (see the comment on the switch).
  *
- * What is not implemented yet, and is not pretended to be: ship mode on a flat
- * cell (see APP_ALLOW_SHIP_MODE), the RTC sample ring buffer and bundled
- * publishing (§6.2 says publishing every cycle is the right first
- * implementation), SNTP and timestamps (§5), reading the calibration from NVS,
- * and the charger's latched FLAG0 events - which now go unseen between wakes.
+ * What is not implemented yet, and is not pretended to be: SNTP and timestamps
+ * (§5), reading the calibration and the settings from NVS (setup mode).
  */
 #include "app_run.h"
 
@@ -38,16 +35,20 @@
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "nvs_flash.h"
 
 #include "app_buffer.h"
 #include "app_display.h"
 #include "app_net.h"
+#include "aht20.h"
 #include "app_sample.h"
+#include "app_settings.h"
 #include "battery.h"
 #include "bq25186.h"
 #include "config.h"
 #include "rgb.h"
 #include "soil.h"
+#include "tmp112.h"
 
 static const char *TAG = "app";
 
@@ -109,7 +110,7 @@ static const char *TAG = "app";
 #define APP_ENABLE_DISPLAY 1
 
 /* 1 = the real thing: measure once, then deep sleep for
- * MEASUREMENT_INTERVAL_S. 0 = the same sequence in a task with a vTaskDelay,
+ * the measurement interval. 0 = the same sequence in a task with a vTaskDelay,
  * which is what a bench session wants.
  *
  * The reason to keep the loop at all: deep sleep powers down the USB-Serial-JTAG
@@ -192,6 +193,25 @@ static const char *s_wake_reason = "cold boot";
 static RTC_DATA_ATTR uint32_t s_int_wakes;
 static RTC_DATA_ATTR uint32_t s_k3_presses;
 
+/* Whether the optional sensors came up this wake. Only ever true for a sensor
+ * that is switched on; a sensor that is on but did not answer at init stays
+ * false and is not asked again until the next wake. */
+static bool s_air_ready;
+static bool s_soil_temp_ready;
+
+/* Whether app_net_start() ran this wake: only then is there anything to
+ * publish through or to stop. */
+static bool s_network_started;
+
+/* The optional readings of this wake, taken by read_climate() before the
+ * radio and the panel warm the board, and copied into the sample later. */
+static struct {
+    bool has_soil_temp;
+    int32_t soil_temp_centi_c;
+    bool has_air;
+    aht20_reading_t air;
+} s_climate;
+
 static const char *decision_name(cycle_decision_t decision)
 {
     switch (decision) {
@@ -207,6 +227,24 @@ static const char *decision_name(cycle_decision_t decision)
         return "NO BATTERY READING";
     }
     return "?";
+}
+
+/* NVS is shared - the settings live there, and so does the WiFi driver's RF
+ * calibration - so it is opened here, by the entry point, like the I2C bus and
+ * the ADC unit. */
+static esp_err_t init_nvs(void)
+{
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        /* Unusable after a partition change or an IDF upgrade. Erasing it
+         * loses the saved settings too - the device then comes up as if it
+         * had never been set up, which is the honest state. */
+        ESP_LOGW(TAG, "NVS unusable (%s), erasing it - settings and RF calibration "
+                      "are lost", esp_err_to_name(err));
+        ESP_RETURN_ON_ERROR(nvs_flash_erase(), TAG, "nvs erase failed");
+        err = nvs_flash_init();
+    }
+    return err;
 }
 
 static esp_err_t init_i2c(void)
@@ -263,6 +301,40 @@ static esp_err_t init_drivers(void)
                         "the charger does not answer on the bus - nothing below "
                         "this can be trusted");
 
+    /* The optional sensors are not ESP_RETURN_ON_ERROR: a board without the
+     * spike, or a spike with a broken trace, still has to measure moisture and
+     * reach deep sleep. A failure here is logged and reported as null. */
+    if (app_settings()->air) {
+        const aht20_config_t aht20_cfg = {
+            .bus = s_i2c_bus,
+            .device_address = AHT20_I2C_ADDR,
+            .scl_speed_hz = I2C_CLK_HZ,
+            .timeout_ms = I2C_TIMEOUT_MS,
+        };
+        const esp_err_t err = aht20_init(&aht20_cfg);
+        s_air_ready = err == ESP_OK;
+        if (!s_air_ready) {
+            ESP_LOGW(TAG, "air sensor init failed: %s - reporting null",
+                     esp_err_to_name(err));
+        }
+    }
+    if (app_settings()->soil_temperature) {
+        const tmp112_config_t tmp112_cfg = {
+            .bus = s_i2c_bus,
+            .device_address = TMP112_I2C_ADDR,
+            .scl_speed_hz = I2C_CLK_HZ,
+            .timeout_ms = I2C_TIMEOUT_MS,
+        };
+        /* Also puts the part into shutdown, which is the state it has to be in
+         * for the rest of the wake and through the sleep after it. */
+        const esp_err_t err = tmp112_init(&tmp112_cfg);
+        s_soil_temp_ready = err == ESP_OK;
+        if (!s_soil_temp_ready) {
+            ESP_LOGW(TAG, "soil temperature sensor init failed: %s - reporting null",
+                     esp_err_to_name(err));
+        }
+    }
+
     ESP_RETURN_ON_ERROR(init_adc(), TAG, "adc unit failed");
 
     const battery_config_t battery_cfg = {
@@ -287,8 +359,8 @@ static esp_err_t init_drivers(void)
         .ledc_channel = SOIL_LEDC_CHANNEL,
         .settle_ms = SOIL_SETTLE_MS,
         .samples = SOIL_ADC_SAMPLES,
-        .dry_mv = SOIL_CALIBRATION_DRY_MV,
-        .wet_mv = SOIL_CALIBRATION_WET_MV,
+        .dry_mv = app_settings()->soil_dry_mv,
+        .wet_mv = app_settings()->soil_wet_mv,
     };
     ESP_RETURN_ON_ERROR(soil_init(&soil_cfg), TAG, "soil init failed");
 
@@ -301,9 +373,41 @@ static esp_err_t init_drivers(void)
  * stateless by design, not by oversight. */
 static void configure_charger(void)
 {
-    const esp_err_t err = bq25186_set_charge_current(BATTERY_CHARGE_CURRENT_MA);
+    const esp_err_t err = bq25186_set_charge_current(app_settings_charge_current_ma());
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "could not set the charge current: %s", esp_err_to_name(err));
+    }
+}
+
+/* The temperature sensors, read as early in the wake as the bus allows.
+ *
+ * Measured on rev 0.2.0 (bring-up §8): with the board running, the AHT20 reads
+ * ~3.7 degC above the room, and its humidity is correct for that warmer air -
+ * i.e. too low for the room. The heat is the ESP32, the radio and the charger,
+ * not the sensor, so the only firmware lever is when to read: after deep
+ * sleep, before WiFi and the panel have run. ~130 ms for both parts.
+ *
+ * Done for every wake that measures, whatever the battery decision turns out
+ * to be: a few milliwatts for a tenth of a second is nothing even on a cell at
+ * the threshold, and deciding first would mean reading after the radio. */
+static void read_climate(void)
+{
+    s_climate.has_air = false;
+    s_climate.has_soil_temp = false;
+
+    if (s_air_ready) {
+        const esp_err_t err = aht20_read(&s_climate.air);
+        s_climate.has_air = err == ESP_OK;
+        if (!s_climate.has_air) {
+            ESP_LOGW(TAG, "air reading failed: %s", esp_err_to_name(err));
+        }
+    }
+    if (s_soil_temp_ready) {
+        const esp_err_t err = tmp112_read(&s_climate.soil_temp_centi_c);
+        s_climate.has_soil_temp = err == ESP_OK;
+        if (!s_climate.has_soil_temp) {
+            ESP_LOGW(TAG, "soil temperature reading failed: %s", esp_err_to_name(err));
+        }
     }
 }
 
@@ -333,7 +437,7 @@ static void update_display(const app_sample_t *sample, bool battery_low)
  * was just zeroed", which is the same thing as a cold boot. */
 static bool is_reporting_cycle(uint32_t sequence)
 {
-    return sequence == 1 || sequence % PUBLISH_EVERY_N_MEASUREMENTS == 0;
+    return sequence == 1 || sequence % app_settings()->publish_every == 0;
 }
 
 static cycle_decision_t decide(const battery_reading_t *battery, bool battery_valid,
@@ -374,6 +478,12 @@ static void measure_once(void)
         .soil_mv = -1,
         .soil_percent = -1,
         .battery_mv = -1,
+        /* Taken at the start of the wake by read_climate(), see there. */
+        .has_soil_temp = s_climate.has_soil_temp,
+        .soil_temp_centi_c = s_climate.soil_temp_centi_c,
+        .has_air = s_climate.has_air,
+        .air_temp_centi_c = s_climate.air.temperature_centi_c,
+        .air_rh_centi_pct = s_climate.air.humidity_centi_pct,
     };
 
     rgb_set_status(RGB_STATUS_MEASURING);
@@ -443,11 +553,25 @@ static void measure_once(void)
     }
 
     /* One line with everything, so scrolling the log is enough to follow what
-     * the device did and why. */
-    ESP_LOGI(TAG, "#%" PRIu32 " %s  soil=%d mV (%d %%)  vbat=%d mV  usb=%d  charger=%s",
+     * the device did and why. Switched-off sensors say "off", failed ones "-". */
+    char soil_t[12] = "-", air_t[12] = "-", air_rh[12] = "-";
+    if (!app_settings()->soil_temperature) {
+        snprintf(soil_t, sizeof(soil_t), "off");
+    } else if (sample.has_soil_temp) {
+        app_format_centi(soil_t, sizeof(soil_t), sample.soil_temp_centi_c);
+    }
+    if (!app_settings()->air) {
+        snprintf(air_t, sizeof(air_t), "off");
+        snprintf(air_rh, sizeof(air_rh), "off");
+    } else if (sample.has_air) {
+        app_format_centi(air_t, sizeof(air_t), sample.air_temp_centi_c);
+        app_format_centi(air_rh, sizeof(air_rh), sample.air_rh_centi_pct);
+    }
+    ESP_LOGI(TAG, "#%" PRIu32 " %s  soil=%d mV (%d %%) %s C  air=%s C %s %%RH  "
+                  "vbat=%d mV  usb=%d  charger=%s",
              sample.sequence, decision_name(decision), sample.soil_mv,
-             sample.soil_percent, sample.battery_mv, sample.usb_present,
-             bq25186_charge_state_name(charge_state));
+             sample.soil_percent, soil_t, air_t, air_rh, sample.battery_mv,
+             sample.usb_present, bq25186_charge_state_name(charge_state));
 
     if (decision == CYCLE_LOW_BATTERY) {
         rgb_set_status(RGB_STATUS_BATTERY_LOW);
@@ -482,11 +606,16 @@ static void measure_once(void)
 
     /* Buffered first, published second. The buffer is what makes a cycle with
      * no network cost nothing: the sample is in RTC memory either way, and the
-     * next cycle that reaches the broker sends it along with the rest. */
-    app_buffer_add(&sample);
+     * next cycle that reaches the broker sends it along with the rest.
+     *
+     * Not on a device without a network (offline, or not set up): nothing
+     * would ever empty the buffer, and it would only count drops. */
+    if (app_settings_use_network()) {
+        app_buffer_add(&sample);
+    }
 
 #if APP_ENABLE_NETWORK
-    if (reporting_cycle) {
+    if (reporting_cycle && s_network_started) {
         /* Copied out into one flat array rather than published straight from
          * the ring, which saves the publisher from knowing that the buffer
          * wraps. Static for the same reason app_net's payload is: with deep
@@ -537,9 +666,16 @@ static void measure_once(void)
 static void start_network(void)
 {
 #if APP_ENABLE_NETWORK
+    /* Offline, or never set up: the radio stays down for good, not just this
+     * cycle. app_settings has already said which of the two it is. */
+    if (!app_settings_use_network()) {
+        return;
+    }
+
     /* Before the measurement, so this cycle's sample can be published.
      * Failing to associate is not fatal: the reading still reaches the log and
      * the screen. */
+    s_network_started = true;
     const esp_err_t err = app_net_start();
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "network not up (%s) - measuring anyway", esp_err_to_name(err));
@@ -624,8 +760,8 @@ static void enter_deep_sleep(bool keep_schedule)
      * does too. */
     const uint32_t now = (uint32_t)time(NULL);
     if (!keep_schedule || s_next_measurement_s <= now ||
-        s_next_measurement_s - now > MEASUREMENT_INTERVAL_S) {
-        s_next_measurement_s = now + MEASUREMENT_INTERVAL_S;
+        s_next_measurement_s - now > app_settings()->interval_s) {
+        s_next_measurement_s = now + app_settings()->interval_s;
     }
     const uint32_t sleep_s = s_next_measurement_s - now;
     ESP_ERROR_CHECK(esp_sleep_enable_timer_wakeup((uint64_t)sleep_s * 1000000ULL));
@@ -661,8 +797,11 @@ static void enter_deep_sleep(bool keep_schedule)
 static void measure_task(void *arg)
 {
     while (1) {
+        /* The bench loop never sleeps, so the board is warm and the air
+         * reading high by a few degrees - expected here, not a fault. */
+        read_climate();
         measure_once();
-        vTaskDelay(pdMS_TO_TICKS(MEASUREMENT_INTERVAL_S * 1000));
+        vTaskDelay(pdMS_TO_TICKS(app_settings()->interval_s * 1000));
     }
 }
 #endif
@@ -729,10 +868,20 @@ void app_run(void)
     const esp_reset_reason_t reset_reason = esp_reset_reason();
     const uint32_t wake_causes = esp_sleep_get_wakeup_causes();
     log_boot_reason(reset_reason, wake_causes);
-    ESP_LOGI(TAG, "measuring every %d s, publishing every %d measurements, "
-                  "charge current %d mA",
-             MEASUREMENT_INTERVAL_S, PUBLISH_EVERY_N_MEASUREMENTS,
-             BATTERY_CHARGE_CURRENT_MA);
+    /* NVS before the settings, the settings before the drivers: which optional
+     * sensors to bring up, the calibration and the charge current are all
+     * settings now. A failed NVS is not fatal - app_settings falls back to the
+     * compiled values, which is a working device. */
+    const esp_err_t nvs_err = init_nvs();
+    if (nvs_err != ESP_OK) {
+        ESP_LOGE(TAG, "NVS init failed: %s - running on compiled settings",
+                 esp_err_to_name(nvs_err));
+    }
+    app_settings_load();
+    ESP_LOGI(TAG, "measuring every %" PRIu32 " s, publishing every %" PRIu32
+                  " measurements, charge current %" PRIu32 " mA",
+             app_settings()->interval_s, app_settings()->publish_every,
+             app_settings_charge_current_ma());
 
     const esp_err_t err = init_drivers();
     if (err != ESP_OK) {
@@ -800,6 +949,10 @@ void app_run(void)
         enter_deep_sleep(true);
     }
 
+    /* Now, and not inside measure_once(): on a publish cycle the radio comes
+     * up next, and the air reading has to be taken before it does. */
+    read_climate();
+
     /* Same predicate as measure_once() uses, one cycle ahead of the counter:
      * the radio has to be up before the sample exists. */
     const bool publish_cycle = s_force_report || is_reporting_cycle(s_measurements + 1);
@@ -810,7 +963,7 @@ void app_run(void)
     measure_once();
 
 #if APP_ENABLE_NETWORK
-    if (publish_cycle) {
+    if (s_network_started) {
         app_net_stop();
     }
 #endif
