@@ -10,8 +10,10 @@
  * have to be torn down and rebuilt inside one wake, which is all risk and no
  * gain for something that happens a handful of times in a device's life.
  *
- * Not here yet (§8.8): the QR code on the screen (step 3), the DNS server that
- * makes phones open the page by themselves (step 6), "measure now".
+ * Once the access point is up, the screen shows a QR code that joins it. Not
+ * here yet (§8.8): text under the code (the canvas has no font), the DNS
+ * server that makes phones open the page by themselves (step 6), "measure
+ * now".
  */
 #pragma once
 

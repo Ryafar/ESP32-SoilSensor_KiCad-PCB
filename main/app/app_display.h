@@ -16,6 +16,7 @@
 #include <stdbool.h>
 
 #include "app_sample.h"
+#include "esp_err.h"
 
 /* Draws the sample if it would change what is on the glass, and does nothing
  * otherwise. `battery_low` comes from the application's own threshold decision,
@@ -27,3 +28,9 @@
  * is the common case and costs nothing.
  */
 void app_display_update(const app_sample_t *sample, bool battery_low);
+
+/* Draws a setup screen - `qr_text` as a QR code: the access point's
+ * credentials, then the page's URL - with the full
+ * waveform, whatever is on the glass. Blocks for a refresh: about 21 s on the
+ * four-colour panel. The next app_display_update() redraws unconditionally. */
+esp_err_t app_display_show_setup(const char *qr_text);

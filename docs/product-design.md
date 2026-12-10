@@ -596,7 +596,12 @@ Each step ends with something that can be tried on the board.
    password fields unless told not to - the page now opts out of autofill.
    The air reading right after a session is high, because the access point
    heats the board for minutes; it settles after the next sleep.
-3. **QR code on the display.** Test: the phone camera joins the access point.
+3. ✅ **QR code on the display**, verified with a phone camera. Drawn
+   once the access point is up, as a standard `WIFI:T:WPA;S:…;P:…;;` code
+   filling the panel - no text under it yet, the canvas has no font. Once the
+   first phone has joined, the screen switches to a second code with the
+   page's URL, so the camera opens the page too; it does not switch back.
+   Test: the phone camera joins the access point, then opens the page.
 4. **Offline mode** and the "Use without WiFi" button. Test: no radio in the
    log, the screen still updates.
 5. **First start → setup screen → ship mode** (§8.2). Test: erase the flash,

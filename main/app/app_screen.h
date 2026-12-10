@@ -14,5 +14,12 @@
 #include <stdbool.h>
 
 #include "app_sample.h"
+#include "esp_err.h"
 
 void app_screen_draw(const app_sample_t *sample, bool battery_low);
+
+/* The setup screen (product design §8.3): `qr_text` as a QR code filling the
+ * panel. No text under it yet - the canvas has no font - so the code is the
+ * whole screen and as large as it can be. Fails if the text does not encode
+ * or does not fit. */
+esp_err_t app_screen_draw_setup(const char *qr_text);

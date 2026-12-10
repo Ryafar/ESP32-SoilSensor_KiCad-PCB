@@ -56,7 +56,7 @@ main/
     app_screen.c    what this device's screen looks like - layout, icons, colours
     app_sample.h    one cycle's readings, shared by everything above
     app_settings.c  what the user decides: NVS, then secrets.h, then config.h
-    app_setup.c     setup mode: access point and the settings page
+    app_setup.c     setup mode: access point, the settings page, the QR code text
 ```
 
 The split between `bringup/` and `app/` is deliberate. Bring-up code answers

@@ -45,4 +45,4 @@ idf_component_register(SRC_DIRS "." "${FIRMWARE_HALF}"
                        REQUIRES rgb bq25186 battery soil eink aht20 tmp112
                                 esp_driver_i2c esp_driver_gpio esp_driver_ledc esp_timer esp_adc
                                 esp_wifi esp_netif esp_event nvs_flash espressif__mqtt
-                                esp_http_server esp_app_format bootloader_support)
+                                esp_http_server esp_app_format bootloader_support espressif__qrcode)

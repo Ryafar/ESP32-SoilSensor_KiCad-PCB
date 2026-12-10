@@ -2,6 +2,7 @@
 
 #include "config.h"
 #include "eink_canvas.h"
+#include "qrcode.h"
 
 /* Screen layout, in pixels on the 200x200 glass. Collected here rather than
  * spread through the drawing code: this is the part that gets nudged when the
@@ -188,4 +189,59 @@ void app_screen_draw(const app_sample_t *sample, bool battery_low)
         eink_canvas_rect(0, 0, EINK_CANVAS_WIDTH, EINK_CANVAS_HEIGHT, ALERT_FRAME_THICKNESS,
                          EINK_ACCENT);
     }
+}
+
+/* ---------------------------------------------------------------------------
+ * Setup screen
+ * --------------------------------------------------------------------------- */
+
+/* The standard asks for four modules of white around the code; two are plenty
+ * for a phone camera on a white panel, and every module of margin given back
+ * is a pixel more per module. */
+#define QR_QUIET_MODULES 2
+
+/* Medium error correction: the panel has no glare problem, but a scuffed or
+ * dusty screen in a plant pot is the normal case. Version 6 is far more than a
+ * WiFi string needs and caps the encoder's buffers. */
+#define QR_MAX_VERSION 6
+
+static void draw_qr(esp_qrcode_handle_t qr, void *user_data)
+{
+    bool *drawn = user_data;
+    const int size = esp_qrcode_get_size(qr);
+    /* Integer scale only: a module that is 5 pixels here and 6 there is a
+     * code some phones refuse to read. */
+    const int scale = EINK_CANVAS_WIDTH / (size + 2 * QR_QUIET_MODULES);
+    if (scale < 1) {
+        return;
+    }
+    const int origin = (EINK_CANVAS_WIDTH - size * scale) / 2;
+
+    for (int y = 0; y < size; y++) {
+        for (int x = 0; x < size; x++) {
+            if (esp_qrcode_get_module(qr, x, y)) {
+                eink_canvas_fill_rect(origin + x * scale, origin + y * scale, scale, scale,
+                                      EINK_BLACK);
+            }
+        }
+    }
+    *drawn = true;
+}
+
+esp_err_t app_screen_draw_setup(const char *qr_text)
+{
+    eink_canvas_clear(EINK_WHITE);
+
+    bool drawn = false;
+    esp_qrcode_config_t config = {
+        .display_func_with_cb = draw_qr,
+        .max_qrcode_version = QR_MAX_VERSION,
+        .qrcode_ecc_level = ESP_QRCODE_ECC_MED,
+        .user_data = &drawn,
+    };
+    const esp_err_t err = esp_qrcode_generate(&config, qr_text);
+    if (err != ESP_OK) {
+        return err;
+    }
+    return drawn ? ESP_OK : ESP_ERR_INVALID_SIZE;
 }

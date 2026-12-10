@@ -77,17 +77,8 @@ static bool differs(const shown_state_t *a, const shown_state_t *b)
            a->battery_low != b->battery_low;
 }
 
-void app_display_update(const app_sample_t *sample, bool battery_low)
+static esp_err_t panel_up(void)
 {
-    if (sample == NULL) {
-        return;
-    }
-
-    const shown_state_t state = state_of(sample, battery_low);
-    if (s_have_frame && !differs(&state, &s_shown)) {
-        return;
-    }
-
     const eink_config_t config = {
         .spi_host = EPD_SPI_HOST,
         .pin_clk = PIN_EPD_CLK,
@@ -99,8 +90,63 @@ void app_display_update(const app_sample_t *sample, bool battery_low)
         .pin_power = PIN_EPD_POWER,
         .power_active_low = EPD_POWER_ACTIVE_LOW,
     };
+    return eink_init(&config);
+}
 
-    esp_err_t err = eink_init(&config);
+/* Unconditional on every path: the rail comes down whether the refresh worked
+ * or not, and the controller goes to sleep. The image stays on the glass by
+ * itself. */
+static void panel_down(void)
+{
+    const esp_err_t err = eink_power_off();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "panel did not power down: %s", esp_err_to_name(err));
+    }
+}
+
+esp_err_t app_display_show_setup(const char *qr_text)
+{
+    esp_err_t err = panel_up();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "panel init failed: %s - no setup screen", esp_err_to_name(err));
+        return err;
+    }
+
+    const int64_t started_us = esp_timer_get_time();
+    err = app_screen_draw_setup(qr_text);
+    if (err == ESP_OK) {
+        /* Full waveform: a QR code with ghosting of the moisture screen behind
+         * it is the one picture on this device that has to be read by a
+         * machine. */
+        err = eink_refresh(true);
+    }
+    const int64_t elapsed_ms = (esp_timer_get_time() - started_us) / 1000;
+
+    /* The glass no longer shows a reading, so whatever the next normal cycle
+     * measures has to be drawn - even if it matches the last one. */
+    s_have_frame = false;
+
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "setup QR code shown in %lld ms", elapsed_ms);
+    } else {
+        ESP_LOGW(TAG, "setup screen failed after %lld ms: %s", elapsed_ms, esp_err_to_name(err));
+    }
+    panel_down();
+    return err;
+}
+
+void app_display_update(const app_sample_t *sample, bool battery_low)
+{
+    if (sample == NULL) {
+        return;
+    }
+
+    const shown_state_t state = state_of(sample, battery_low);
+    if (s_have_frame && !differs(&state, &s_shown)) {
+        return;
+    }
+
+    esp_err_t err = panel_up();
     if (err != ESP_OK) {
         /* Not fatal and not retried here: the measurement is already in the log
          * and on its way to MQTT, and the next cycle will try again. The
@@ -133,10 +179,5 @@ void app_display_update(const app_sample_t *sample, bool battery_low)
         ESP_LOGW(TAG, "refresh failed after %lld ms: %s", elapsed_ms, esp_err_to_name(err));
     }
 
-    /* Unconditional: the rail comes down whether the refresh worked or not, and
-     * the controller goes to sleep. The image stays on the glass by itself. */
-    const esp_err_t power_err = eink_power_off();
-    if (power_err != ESP_OK) {
-        ESP_LOGE(TAG, "panel did not power down: %s", esp_err_to_name(power_err));
-    }
+    panel_down();
 }

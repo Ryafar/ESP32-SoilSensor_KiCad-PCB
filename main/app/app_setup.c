@@ -19,6 +19,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 
+#include "app_display.h"
 #include "app_settings.h"
 
 static const char *TAG = "app_setup";
@@ -39,7 +40,7 @@ static const char *TAG = "app_setup";
  * one, to tell "the phone cannot join" apart from "the password was typed
  * wrong". WPA2 needs 8 to 63 characters. Must be "" for anything that leaves
  * the bench: a fixed password is the same on every device. */
-#define APP_DEBUG_SETUP_PASSWORD "12345678"
+#define APP_DEBUG_SETUP_PASSWORD ""
 
 #define AP_MAX_CONNECTIONS 2
 #define AP_CHANNEL 1
@@ -48,6 +49,12 @@ static const char *TAG = "app_setup";
 #define MAX_BODY_LEN 2048
 
 #define SAVED_BIT BIT0
+#define JOINED_BIT BIT1 // a phone joined the access point
+
+/* What the second screen points at. A QR code of a URL opens the browser from
+ * the camera app, which saves typing an address on a phone - and typing it
+ * wrong, or getting "https://" put in front of it. */
+#define SETUP_PAGE_URL "http://192.168.4.1/"
 
 static EventGroupHandle_t s_events;
 
@@ -506,6 +513,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         const wifi_event_ap_staconnected_t *event = data;
         ESP_LOGI(TAG, "phone joined (" MACSTR ") - open http://192.168.4.1",
                  MAC2STR(event->mac));
+        xEventGroupSetBits(s_events, JOINED_BIT);
     } else if (id == WIFI_EVENT_AP_STADISCONNECTED) {
         /* The reason tells a wrong password (a handshake timeout, 15 or 204)
          * from a phone that gave up on its own (8, leaving). */
@@ -514,6 +522,32 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
     } else if (id == WIFI_EVENT_AP_START) {
         ESP_LOGI(TAG, "access point up");
     }
+}
+
+/* Appends `s` with the characters the WiFi QR format reserves - \ ; , : " -
+ * backslash-escaped. Neither the SSID nor the generated password contains
+ * one today, but the debug password is free text. */
+static size_t append_qr_escaped(char *out, size_t len, size_t at, const char *s)
+{
+    for (; *s != '\0' && at + 2 < len; s++) {
+        if (strchr("\\;,:\"", *s) != NULL) {
+            out[at++] = '\\';
+        }
+        out[at++] = *s;
+    }
+    out[at] = '\0';
+    return at;
+}
+
+/* The de-facto standard WiFi QR payload that iOS and Android cameras both
+ * offer to join: WIFI:T:WPA;S:<ssid>;P:<password>;; */
+static void build_wifi_qr(char *out, size_t len, const char *ssid, const char *password)
+{
+    size_t at = strlcpy(out, "WIFI:T:WPA;S:", len);
+    at = append_qr_escaped(out, len, at, ssid);
+    at += strlcpy(out + at, ";P:", len - at);
+    at = append_qr_escaped(out, len, at, password);
+    strlcpy(out + at, ";;", len - at);
 }
 
 static esp_err_t start_access_point(const char *ssid, const char *password)
@@ -609,15 +643,47 @@ app_setup_result_t app_setup_run(void)
         return APP_SETUP_FAILED;
     }
 
-    /* Until the QR code exists (step 3), the log is where the credentials are
-     * read. They are printed on purpose: this is the password that will be on
-     * the screen for anyone standing in front of the device. */
+    /* Printed on purpose: this is the password the screen shows anyone
+     * standing in front of the device, and the log is the fallback when the
+     * panel fails. */
     ESP_LOGW(TAG, "SETUP MODE: join WiFi \"%s\", password \"%s\", open http://192.168.4.1 "
                   "- %d min", ssid, password, SESSION_TIMEOUT_MS / 60000);
 
-    const EventBits_t bits = xEventGroupWaitBits(s_events, SAVED_BIT, pdFALSE, pdTRUE,
-                                                 pdMS_TO_TICKS(SESSION_TIMEOUT_MS));
-    const bool saved = (bits & SAVED_BIT) != 0;
+    /* Drawn after the access point is up, not before: the refresh takes about
+     * 21 s on the four-colour panel, and someone who already knows the
+     * password should not have to wait for it. A failed screen is logged and
+     * not fatal - the password is in the log, and the session still runs. */
+    // Worst case 161: prefix 13, SSID 17, ";P:" 3, a 63-char password with
+    // every character escaped 126, ";;" 2 - so nothing is ever cut.
+    char qr_text[192];
+    build_wifi_qr(qr_text, sizeof(qr_text), ssid, password);
+    app_display_show_setup(qr_text);
+
+    /* Two screens, one way: the WiFi code until the first phone joins, then
+     * the page's URL. Never back - the phone that joined has the network saved
+     * now, and every switch is another 21-second refresh. A join during the
+     * first refresh is not lost: the bit stays set until it is looked at. */
+    const TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(SESSION_TIMEOUT_MS);
+    bool saved = false;
+    bool url_shown = false;
+    for (;;) {
+        const TickType_t now = xTaskGetTickCount();
+        if ((int32_t)(deadline - now) <= 0) {
+            break;
+        }
+        const EventBits_t wait_for = SAVED_BIT | (url_shown ? 0 : JOINED_BIT);
+        const EventBits_t bits =
+            xEventGroupWaitBits(s_events, wait_for, pdFALSE, pdFALSE, deadline - now);
+        if (bits & SAVED_BIT) {
+            saved = true;
+            break;
+        }
+        if (!url_shown && (bits & JOINED_BIT)) {
+            url_shown = true;
+            ESP_LOGI(TAG, "showing the setup page's QR code");
+            app_display_show_setup(SETUP_PAGE_URL);
+        }
+    }
     if (saved) {
         vTaskDelay(pdMS_TO_TICKS(SAVED_PAGE_GRACE_MS));
     } else {
