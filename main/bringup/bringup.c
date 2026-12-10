@@ -71,11 +71,11 @@ static const char *TAG = "bringup";
  * be compared line by line. WiFi stays off: transmit bursts warm the board and
  * would skew the air temperature. */
 #define RUN_RGB_TEST     0
-#define RUN_CHARGER_TEST 1
+#define RUN_CHARGER_TEST 0
 #define RUN_EINK_TEST    0  // four-colour panel, BUSY now on GPIO17
 #define RUN_SOIL_TEST    0
-#define RUN_AHT20_TEST   0
-#define RUN_TMP112_TEST  0
+#define RUN_AHT20_TEST   1
+#define RUN_TMP112_TEST  1
 /* Needs a cell attached, otherwise it only logs -1. Also reconfigures the
  * charger's INT pin without an interrupt, which would silence the charger
  * test's /INT listener - run one or the other. */

@@ -1,14 +1,15 @@
 /* Bring-up task for the AHT20 air temperature / humidity sensor (U9).
  *
- * Talks to the chip directly with the datasheet sequence - status, calibration
- * check, trigger, read, CRC - and logs temperature and humidity every 2 s. No
- * driver component yet: this answers whether the part works on this board,
- * the reusable driver comes after.
+ * Round 2: the part itself was proven with raw I2C in round 1 (bring-up §8).
+ * This runs the components/aht20 driver instead and logs every 2 s, so the
+ * driver is checked against the numbers the raw sequence gave.
  *
  * What to look for:
- *   - "calibrated" in the status at start. If the bit is missing the task
- *     sends the init command; still missing afterwards means a bad part
- *   - CRC ok on every reading. Failures point at the bus, not the sensor
+ *   - no "aht20_read failed". A "not calibrated - sending init" warning from
+ *     the driver is allowed once; repeated, it means a bad part
+ *   - "CRC bad 0" throughout. Failures point at the bus, not the sensor
+ *   - "read took" ~90-110 ms: the 80 ms conversion plus I2C. Far more means
+ *     the busy retries are kicking in
  *   - plausible room values: roughly 18-28 degC, 30-60 %RH
  *   - breathe on the sensor (bottom edge, right of the USB-C socket): RH has
  *     to jump by tens of percent within a few seconds and fall back slowly.

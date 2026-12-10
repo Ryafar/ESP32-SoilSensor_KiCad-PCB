@@ -29,10 +29,10 @@ What changed from rev 0.1.0 is in
 | 5 | RGB LED on GPIO15 with supply switch on GPIO8, K2 on GPIO9 | ✅ reported working | 2026-12-03 |
 | 6 | Soil electrode responds, usable drive frequency | ✅ works in air/hand, **500 kHz** tentative | 2026-12-06 |
 | 7 | Soil electrode in dry and wet soil | ⏳ open | — |
-| 8 | TMP112 / AHT20 readings | ✅ both read plausibly; finger/breath checks and self-heating curve open | 2026-12-06 |
+| 8 | TMP112 / AHT20 readings | ✅ both read plausibly, drivers + TMP112 one-shot verified; finger/breath checks and self-heating curve open | 2026-12-10 |
 | 9 | Battery measurement | ⏳ open, needs a cell — check polarity first, the connector pins are swapped vs 0.1.0 | — |
 | 10 | E-ink (four-colour panel) with BUSY on GPIO17 | ✅ reported working | 2026-12-06 |
-| 11 | Deep-sleep current, wake from K3 via `/INT` | ❌ K3 does **not** wake the chip: the 128 µs pulse is latched but too short; sleep current ⏳ open | 2026-12-07 |
+| 11 | Deep-sleep current, wake from K3 via `/INT` | ✅ K3 wakes the chip after rework: 100 nF from `/INT` to GND stretches the 128 µs pulse; wake cause reads empty, not EXT1 (§4); sleep current ⏳ open | 2026-12-10 |
 | 12 | WiFi: antenna on the new board outline transmits and receives | ✅ pass | 2026-12-06 |
 
 ---
@@ -108,9 +108,10 @@ Charger test, edge interrupt on GPIO2 counting pulses, USB, no cell:
 - Side effect: charging pauses for as long as K3 is held.
 
 **Wake from deep sleep** (application build, ext1 `ANY_LOW` on GPIO2, USB
-connected, no cell): **does not work.** A press during the 60 s sleep wakes
-nothing; the board wakes on the timer, and only then does the application
-find the press latched in the charger (WAKE1, TS_FAULT) and the LED go green.
+connected, no cell): **does not work on the board as built.** A press during
+the 60 s sleep wakes nothing; the board wakes on the timer, and only then does
+the application find the press latched in the charger (WAKE1, TS_FAULT) and the
+LED go green.
 
 The C6 does notice the pulse: after such a press the timer wake reports
 `EXT1` next to `TIMER` in `esp_sleep_get_wakeup_causes()`. The LP IO latches
@@ -119,8 +120,21 @@ too short, as the change notes feared. (An earlier reading of this log took the
 EXT1 bit for a successful wake; the user's observation of the timing showed it
 was not.)
 
-Needs one of: a longer pulse on GPIO2 (RC on `/INT`), an edge-sensitive
-watcher (LP core), or K3 also routed to an LP GPIO in the next revision.
+**Rework 2026-12-10: 100 nF from `/INT` to GND.** Idea: the charger's
+open-drain output empties the capacitor within the 128 µs pulse, the 10 k
+pull-up (R10) needs τ = 1 ms to refill it, so GPIO2 stays low for ~1-1.5 ms -
+long enough for ext1.
+
+Result, verified 2026-12-10: **a K3 press now wakes the board immediately.**
+`esp_reset_reason()` says deep sleep, so it is a real wake, not a reset. The
+cause bitmap is empty, though: `esp_sleep_get_wakeup_causes()` returns `0x1`
+(`ESP_SLEEP_WAKEUP_UNDEFINED`, IDF's "no known bit set"), not EXT1 -
+presumably the pulse is over before the PMU latches it. The application
+therefore treats every deep-sleep wake that is not the timer as `/INT`; those
+are the only two sources it arms. At wake time STAT1 already showed WAKE1 next
+to the TS fault in FLAG0.
+
+For rev 0.3.0: place the 100 nF on `/INT` in the schematic (not on TS/MR).
 
 ## 5. RGB LED and K2
 
@@ -216,13 +230,41 @@ aht20_test: air 30.68 degC, 27.49 %RH  (CRC ok, 0 failures so far)
   Consequence for the application: read the AHT20 first after wake, before
   WiFi and the display warm the board.
 
+**Round 2, 2026-12-10: the `components/aht20` and `components/tmp112`
+drivers** behind the same bring-up tasks. USB power, board running
+continuously.
+
+```
+aht20_test: air 28.90 degC, 34.81 %RH  (read took 83 ms | ok 1, CRC bad 0, other errors 0)
+tmp112_test: tip 26.31 degC  (read took 41 ms | ok 2, failed 0)
+aht20_test: air 28.92 degC, 34.32 %RH  (read took 90 ms | ok 3, CRC bad 0, other errors 0)
+tmp112_test: tip 26.31 degC  (read took 41 ms | ok 6, failed 0)
+aht20_test: air 28.95 degC, 33.56 %RH  (read took 90 ms | ok 7, CRC bad 0, other errors 0)
+```
+
+- Both drivers work. No errors, no CRC failures. Read times are as designed:
+  AHT20 90 ms (80 ms conversion), TMP112 41 ms in shutdown + one-shot, the
+  application's mode. TMP112 one-shot is therefore also confirmed.
+- Same picture as round 1. The AHT20 reads ~2.6 °C above the tip. RH falls
+  steadily while the temperature creeps up, which is what self-heating looks
+  like: the air at the sensor warms, so the relative humidity drops.
+- Against a reference (IKEA meter next to the board, after ~4 min running):
+  room 25.5 °C / 42 %RH. AHT20 29.25 °C / 32.1 %RH, TMP112 26.2 °C. The
+  room's water vapour (42 % of 3.26 kPa = 1.37 kPa) heated to 29.25 °C
+  (saturation 4.07 kPa) gives 33.6 %RH, 1.5 points from what the AHT20 reads.
+  That is within the two instruments' tolerance. **The humidity is right for
+  the air the sensor actually sits in; that air is ~3.7 °C warmer than the
+  room.** It is self-heating of the board, not a code or sensor error. The tip
+  sits 0.7 °C above the room: TMP112 tolerance plus a little heat conducted
+  down the spike.
+
 Open:
 - Self-heating curve: cool down unpowered ≥ 5 min, then log the first
-  minutes; ideally next to a room thermometer.
+  minutes; ideally next to a room thermometer. Better still, in the
+  application build, where the board sleeps and the AHT20 is read right after
+  wake.
 - Proof of location: tip between two fingers → TMP112 rises, AHT20 does not;
   breathing on the AHT20 → RH jumps.
-- One-shot mode of the TMP112 (the application's mode) — the pasted log
-  ended before the switch.
 
 ## 10. E-ink
 

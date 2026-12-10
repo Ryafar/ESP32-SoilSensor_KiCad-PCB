@@ -1,18 +1,16 @@
 /* Bring-up task for the TMP112 soil temperature sensor (U2) at the spike tip.
  *
- * Two questions, in order:
- *   1. Is the part there and is it a TMP112? The configuration register must
- *      read 0x60A0 at reset (12-bit, 4 Hz continuous). A few readings in that
- *      default mode follow.
- *   2. Does one-shot mode work? The application will keep the sensor shut
- *      down (~0.5 uA instead of ~10 uA) and trigger a single conversion per
- *      wake, so after the first readings the task switches to exactly that and
- *      stays there. Each line shows the one-shot result next to the OS bit
- *      read back after the wait.
+ * Round 2: identity and continuous mode were proven with raw I2C in round 1
+ * (bring-up §8). This runs the components/tmp112 driver instead - shutdown
+ * plus one conversion per read, the application's mode - every 2 s.
  *
  * What to look for:
- *   - config 0x60A0. Anything else: wrong part, or something wrote to it
- *   - continuous and one-shot readings agree within a tenth of a degree
+ *   - no warning from tmp112_init about the config register. After a reset
+ *     without power loss it may read 0x61A0 or 0xE1A0 (shutdown left over
+ *     from the previous run); the driver accepts both silently
+ *   - "read took" ~40-50 ms and "failed 0". ESP_ERR_TIMEOUT means the OS bit
+ *     never reported a finished conversion
+ *   - the same value the raw test gave in the same room, within a tenth
  *   - room temperature, and a few degrees BELOW the AHT20 if both run: the
  *     tip is 9 cm from the charger and the ESP32, the AHT20 is right next to
  *     them

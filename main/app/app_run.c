@@ -35,6 +35,7 @@
 #include "esp_check.h"
 #include "esp_log.h"
 #include "esp_sleep.h"
+#include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -675,18 +676,46 @@ static void measure_task(void *arg)
  *
  * The bitmap API, not esp_sleep_get_wakeup_cause(): that one is deprecated in
  * IDF 6.0 because it can only report one source when several fire together. */
-static void log_boot_reason(uint32_t causes)
+static const char *reset_reason_name(esp_reset_reason_t reason)
 {
-    if (causes == 0) {
-        ESP_LOGI(TAG, "cold boot - RTC memory is empty, this is measurement #1");
+    switch (reason) {
+    case ESP_RST_POWERON:   return "power-on";
+    case ESP_RST_EXT:       return "external pin";
+    case ESP_RST_SW:        return "software";
+    case ESP_RST_PANIC:     return "panic";
+    case ESP_RST_INT_WDT:   return "interrupt watchdog";
+    case ESP_RST_TASK_WDT:  return "task watchdog";
+    case ESP_RST_WDT:       return "other watchdog";
+    case ESP_RST_DEEPSLEEP: return "deep sleep";
+    case ESP_RST_BROWNOUT:  return "brownout";
+    case ESP_RST_SDIO:      return "SDIO";
+    case ESP_RST_USB:       return "USB peripheral";
+    case ESP_RST_JTAG:      return "JTAG";
+    case ESP_RST_EFUSE:     return "efuse";
+    case ESP_RST_PWR_GLITCH: return "power glitch";
+    case ESP_RST_CPU_LOCKUP: return "CPU lockup";
+    default:                return "unknown";
+    }
+}
+
+/* esp_sleep_get_wakeup_causes() does not separate a cold boot from any other
+ * reset: everything that is not a deep-sleep wake comes back as
+ * BIT(ESP_SLEEP_WAKEUP_UNDEFINED). The reset reason does, and a reset that is
+ * not power-on keeps RTC memory - so the counters carry on even though the
+ * chip never slept its way here. */
+static void log_boot_reason(esp_reset_reason_t reset, uint32_t causes)
+{
+    if (reset != ESP_RST_DEEPSLEEP) {
+        ESP_LOGW(TAG, "reset, not a wake: %s (reset reason %d), measurement #%" PRIu32
+                      " coming up",
+                 reset_reason_name(reset), (int)reset, s_measurements + 1);
     } else if (causes & BIT(ESP_SLEEP_WAKEUP_TIMER)) {
         ESP_LOGI(TAG, "woke from deep sleep on the timer, measurement #%" PRIu32
                       " coming up (causes 0x%" PRIx32 ")",
                  s_measurements + 1, causes);
-    } else if (causes & BIT(ESP_SLEEP_WAKEUP_EXT1)) {
-        ESP_LOGI(TAG, "woke from deep sleep on /INT - K3 or a charger event");
     } else {
-        ESP_LOGI(TAG, "woke from deep sleep for another reason (causes 0x%" PRIx32 ")",
+        ESP_LOGI(TAG, "woke from deep sleep on /INT - K3 or a charger event "
+                      "(causes 0x%" PRIx32 ")",
                  causes);
     }
 }
@@ -697,8 +726,9 @@ void app_run(void)
     vTaskDelay(pdMS_TO_TICKS(APP_DEBUG_WAIT_FOR_MONITOR_MS));
 #endif
     ESP_LOGI(TAG, "soil sensor firmware, application build");
+    const esp_reset_reason_t reset_reason = esp_reset_reason();
     const uint32_t wake_causes = esp_sleep_get_wakeup_causes();
-    log_boot_reason(wake_causes);
+    log_boot_reason(reset_reason, wake_causes);
     ESP_LOGI(TAG, "measuring every %d s, publishing every %d measurements, "
                   "charge current %d mA",
              MEASUREMENT_INTERVAL_S, PUBLISH_EVERY_N_MEASUREMENTS,
@@ -732,20 +762,27 @@ void app_run(void)
     }
 #endif
 
-    /* Measured on rev 0.2.0: after a K3 press during sleep the chip still woke
-     * on the timer, yet reported EXT1 next to TIMER - the LP IO latched the
-     * 128 us /INT pulse as a cause without it having triggered the wake. So
-     * TIMER wins: EXT1 counts as the reason only when it is the only one. */
-    const bool timer_wake = wake_causes & BIT(ESP_SLEEP_WAKEUP_TIMER);
-    const bool int_wake = (wake_causes & BIT(ESP_SLEEP_WAKEUP_EXT1)) && !timer_wake;
+    /* Only two wake sources are ever armed, the timer and ext1 on /INT, so a
+     * deep-sleep wake that is not the timer is /INT - whatever the cause
+     * bitmap says. It says little: measured on rev 0.2.0, a 128 us pulse that
+     * did not wake left EXT1 set next to TIMER, and the stretched pulse
+     * (100 nF on /INT) that did wake left no cause bit at all (0x1,
+     * UNDEFINED), presumably because the pulse is over before the PMU latches
+     * it. So TIMER wins, and the absence of TIMER is the /INT wake. */
+    const bool slept = reset_reason == ESP_RST_DEEPSLEEP;
+    const bool timer_wake = slept && (wake_causes & BIT(ESP_SLEEP_WAKEUP_TIMER));
+    const bool int_wake = slept && !timer_wake;
     if (int_wake) {
         s_int_wakes++;
     }
     if (s_force_report) {
         s_k3_presses++;
     }
-    if (wake_causes == 0) {
-        s_wake_reason = s_force_report ? "cold boot (K3 flag latched)" : "cold boot";
+    if (!slept) {
+        /* Static strings only: s_wake_reason is printed later, after this
+         * frame's locals are gone. */
+        s_wake_reason = s_force_report ? "reset, not a wake (K3 flag latched)"
+                                       : "reset, not a wake";
     } else if (int_wake) {
         s_wake_reason = s_force_report ? "K3 via /INT" : "/INT, charger event";
     } else {

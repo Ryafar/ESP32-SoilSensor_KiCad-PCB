@@ -313,6 +313,44 @@ Open: the wet calibration point has never been measured — `config.h` carries a
 placeholder, so every percentage the firmware reports today is wrong by whatever
 the real value turns out to be.
 
+### `tmp112/` — soil temperature at the spike tip ✅ driver written (rev 0.2.0)
+
+```c
+esp_err_t tmp112_init(const tmp112_config_t *config); // borrows the I²C bus, puts the part into shutdown
+esp_err_t tmp112_read(int32_t *temperature_centi_c);  // one-shot conversion, ~40 ms
+esp_err_t tmp112_deinit(void);
+```
+
+Named after the part, like `bq25186/`. Only one mode is offered: shutdown with
+a one-shot conversion per read, ~0.5 µA between readings instead of ~10 µA
+continuous. `tmp112_init()` therefore writes to the chip, which most inits here
+do not. Leaving the part in its power-up mode would cost 20× the shutdown
+current for the whole run, so nothing has to be switched off before deep sleep:
+the part is already off.
+
+`tmp112_read()` confirms the OS bit before it reads the temperature. A trigger
+that never took effect would otherwise return the previous conversion's value,
+which would look plausible but be old.
+
+### `aht20/` — air temperature and humidity ✅ driver written (rev 0.2.0)
+
+```c
+esp_err_t aht20_init(const aht20_config_t *config); // borrows the I²C bus, no I/O
+esp_err_t aht20_read(aht20_reading_t *out);         // temperature + RH together, ~80 ms
+esp_err_t aht20_deinit(void);
+```
+
+Temperature and humidity come back together because the part converts them
+together. The calibration bit is checked on every read rather than once at
+init. It lives in the part, not in RAM, so a sensor reset the ESP32 did not see
+would otherwise go unnoticed. A CRC mismatch is an error
+(`ESP_ERR_INVALID_CRC`), not a value.
+
+Both drivers return hundredths of a unit as integers, not floats. On rev 0.2.0
+the AHT20 reads several °C high while the board is awake or charging
+(bring-up §8). Whether such a reading is reported, and when in the wake it is
+taken, is application policy and stays out of the driver.
+
 ### `eink/` — e-ink ✅ implemented
 
 SPI write-only, plus BUSY / RST / DC and the `PAPER_POWER` rail.
@@ -433,7 +471,7 @@ dependency graph stays a tree.
                owns i2c bus + adc unit)
         ______________|_______________
        /       /      |      \        \
-     rgb   charger  battery  soil    eink     power
+     rgb   charger  battery  soil    eink     power    tmp112  aht20
        \       \      |      /        /        /
         \_______\_____|_____/________/________/
                       |
