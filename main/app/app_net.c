@@ -102,12 +102,12 @@ static bool s_mqtt_connected;
 /* Survives deep sleep: the discovery configuration is retained on the broker,
  * so re-sending it on every wake would be needless publishes a cycle.
  *
- * Cleared by a cold boot, which is exactly when Home Assistant might have been
- * restarted or the payload changed - and resent whenever the settings
- * generation moved on, because saving in setup mode ends in a software
- * restart, which keeps RTC memory (product design §8.5). */
+ * Cleared by every boot that is not a deep-sleep wake - the bootloader reloads
+ * RTC data on any other reset, software restarts included. That covers both
+ * cases that need a resend: a cold boot (Home Assistant may have restarted,
+ * the payload may have changed) and the restart that ends setup mode (a new
+ * name, a sensor switched off - product design §8.5). */
 static RTC_DATA_ATTR bool s_discovery_sent;
-static RTC_DATA_ATTR uint32_t s_discovery_generation;
 static int s_wifi_attempts;
 
 /* Derived from the station MAC, so two boards on the same broker do not fight
@@ -562,13 +562,12 @@ esp_err_t app_net_publish(const app_sample_t *samples, size_t count)
         }
     }
 
-    if (!s_discovery_sent || s_discovery_generation != app_settings()->generation) {
-        /* Once per cold boot and once per saved settings generation, and
-         * before the first state message, so Home Assistant has somewhere to
-         * put the value it is about to receive. */
+    if (!s_discovery_sent) {
+        /* Once per boot that was not a deep-sleep wake, and before the first
+         * state message, so Home Assistant has somewhere to put the value it
+         * is about to receive. */
         ESP_RETURN_ON_ERROR(publish_discovery(), TAG, "discovery failed");
         s_discovery_sent = true;
-        s_discovery_generation = app_settings()->generation;
     }
 
     wifi_ap_record_t ap = {0};

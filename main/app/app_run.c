@@ -43,6 +43,7 @@
 #include "aht20.h"
 #include "app_sample.h"
 #include "app_settings.h"
+#include "app_setup.h"
 #include "battery.h"
 #include "bq25186.h"
 #include "config.h"
@@ -135,6 +136,15 @@ static const char *TAG = "app";
  * why the board woke. A debugging aid that costs this much awake time per
  * cycle; 0 for anything running on a cell. */
 #define APP_DEBUG_WAIT_FOR_MONITOR_MS 2500
+
+/* 1 = start setup mode on every boot that is not a deep-sleep wake, configured
+ * or not. The bench way in until K3 + K2 exists (product design §8.8 step 6),
+ * and the only way in on a board whose secrets.h makes it count as configured.
+ * After the session - saved or timed out - the device restarts once into its
+ * normal cycle, so flashing with this at 1 does not trap it in setup. 0 for a
+ * board that is meant to be left alone: an unconfigured board starts setup by
+ * itself either way. */
+#define APP_DEBUG_FORCE_SETUP 1
 
 /* Bench overrides for the battery branches, which are otherwise untestable
  * without draining a cell for days or hanging a supply off the connector.
@@ -806,6 +816,62 @@ static void measure_task(void *arg)
 }
 #endif
 
+/* Set just before the restart that ends a setup session, read by the boot
+ * after it. RTC_NOINIT rather than RTC_DATA: the bootloader reloads RTC data
+ * on every reset that is not a deep-sleep wake, a software restart included,
+ * so an RTC_DATA flag would be gone by the time anyone looked. NOINIT memory
+ * holds garbage after power-on, which is why the flag is a magic number and
+ * not a bool. */
+#define SETUP_DONE_MAGIC 0x5e7a9d01u
+static RTC_NOINIT_ATTR uint32_t s_setup_done_magic;
+
+/* Setup mode starts on a boot that is not a deep-sleep wake, if the device is
+ * not configured (product design §8.1) or APP_DEBUG_FORCE_SETUP asks for it.
+ * Never on a timer wake: an unconfigured device on a cell would otherwise
+ * bring up a 100 mA access point every five minutes.
+ *
+ * It does not return when it runs. Saved or timed out, the device restarts:
+ * saved, so the new settings take effect from a clean boot; timed out, so the
+ * normal cycle runs once from the top and goes to sleep. The restart after a
+ * session skips setup once, or APP_DEBUG_FORCE_SETUP would loop forever. */
+static void run_setup_if_due(bool deep_sleep_wake)
+{
+    if (deep_sleep_wake) {
+        return;
+    }
+    if (s_setup_done_magic == SETUP_DONE_MAGIC) {
+        s_setup_done_magic = 0;
+        ESP_LOGI(TAG, "back from setup mode - normal cycle");
+        return;
+    }
+    const bool forced = APP_DEBUG_FORCE_SETUP;
+    if (!forced && app_settings_is_configured()) {
+        return;
+    }
+    ESP_LOGW(TAG, "%s - starting setup mode",
+             forced ? "APP_DEBUG_FORCE_SETUP is 1" : "not configured");
+
+    /* Blue while the access point is up: the one state in which the LED's
+     * current is irrelevant next to the radio's. */
+    rgb_set(0, 0, 255);
+    const app_setup_result_t result = app_setup_run();
+    rgb_off();
+
+    switch (result) {
+    case APP_SETUP_SAVED:
+        ESP_LOGI(TAG, "settings saved - restarting");
+        break;
+    case APP_SETUP_TIMED_OUT:
+        ESP_LOGI(TAG, "setup timed out - restarting into the normal cycle");
+        break;
+    case APP_SETUP_FAILED:
+        ESP_LOGE(TAG, "setup mode failed - restarting into the normal cycle");
+        break;
+    }
+    s_setup_done_magic = SETUP_DONE_MAGIC;
+    esp_restart();
+}
+
 /* Cold boot, timer or /INT, for the log - and because they are not
  * interchangeable: a cold boot means RTC memory was just zeroed, so the screen
  * gets a full refresh and the discovery configuration goes out again. Those
@@ -910,6 +976,8 @@ void app_run(void)
         vTaskDelay(pdMS_TO_TICKS(APP_K3_FEEDBACK_MS));
     }
 #endif
+
+    run_setup_if_due(reset_reason == ESP_RST_DEEPSLEEP);
 
     /* Only two wake sources are ever armed, the timer and ext1 on /INT, so a
      * deep-sleep wake that is not the timer is /INT - whatever the cause

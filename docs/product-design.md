@@ -516,10 +516,12 @@ Decisions behind the table:
 
 * **Saved:** restart into normal operation. The discovery messages are resent
   on the first publish afterwards, so a renamed device or a switched-off
-  sensor shows up in Home Assistant at once. A software restart keeps RTC
-  memory, so this cannot rely on the "discovery sent" flag being cleared.
-  Saving increments a settings generation number in NVS, and discovery is
-  resent whenever it differs from the one in RTC memory.
+  sensor shows up in Home Assistant at once. That needs nothing extra: the
+  bootloader reloads RTC memory on every reset that is not a deep-sleep wake,
+  a software restart included, so the "discovery sent" flag starts cleared.
+  The restart skips setup once, through a flag in RTC memory the bootloader
+  leaves alone, so a forced setup cannot loop. The settings generation number
+  in NVS counts saves and is diagnostic only.
 * **Use without WiFi:** saved like any other setting, then restart into
   offline mode.
 * **Timeout, 10 minutes without a saved form:** the access point goes down and
@@ -582,9 +584,18 @@ Each step ends with something that can be tried on the board.
    and the device behaves as before. A device that is not configured (no
    network, no offline choice) already runs without the radio and does not
    buffer samples nobody will collect.
-2. **Access point and setup page**, started by a bench switch for now. Test:
-   join `SoilSensor-xxxxxx` by hand, open `http://192.168.4.1`, save, and the
-   device restarts with the new values.
+2. ✅ **Access point and setup page**, started on a boot that is not a
+   deep-sleep wake when the device is not configured, or always with
+   `APP_DEBUG_FORCE_SETUP` in `app_run.c`. The setup password is in the serial
+   log until the QR code exists. Test: join `SoilSensor-xxxxxx` by hand, open
+   `http://192.168.4.1`, save, and the device restarts with the new values.
+   Verified on the board: the saved name reached Home Assistant after the
+   restart, and kept passwords stayed intact. Learned on the way: a phone
+   with mobile data on may send the request out over the mobile network
+   (the access point has no internet), and password managers fill both
+   password fields unless told not to - the page now opts out of autofill.
+   The air reading right after a session is high, because the access point
+   heats the board for minutes; it settles after the next sleep.
 3. **QR code on the display.** Test: the phone camera joins the access point.
 4. **Offline mode** and the "Use without WiFi" button. Test: no radio in the
    log, the screen still updates.

@@ -5,6 +5,7 @@
 
 #include "esp_check.h"
 #include "esp_log.h"
+#include "esp_random.h"
 #include "nvs.h"
 
 #include "config.h"
@@ -31,6 +32,7 @@ static const char *TAG = "app_settings";
 #define KEY_SOIL_DRY     "soil_dry_mv"
 #define KEY_SOIL_WET     "soil_wet_mv"
 #define KEY_GENERATION   "generation"
+#define KEY_SETUP_PW     "setup_pw"
 
 /* Limits from product design §8.4. Checked on save and again on load: a value
  * in NVS that a later firmware considers out of range is not trusted. */
@@ -61,7 +63,7 @@ static bool in_range_u32(uint32_t value, uint32_t min, uint32_t max)
 /* The one validation, shared by load and save so the two can never disagree.
  * Returns NULL if everything is in range, else the name of the first field
  * that is not - which is what the setup page will show next to the input. */
-static const char *invalid_field(const app_settings_t *s)
+const char *app_settings_invalid_field(const app_settings_t *s)
 {
     if (!s->offline) {
         const size_t ssid = strlen(s->wifi_ssid);
@@ -248,7 +250,7 @@ void app_settings_load(void)
              src_battery, s->soil_dry_mv, src_dry, s->soil_wet_mv, src_wet);
     if (!app_settings_is_configured()) {
         ESP_LOGW(TAG, "not configured: no WiFi network and no offline choice - "
-                      "running without the radio until setup mode exists");
+                      "setup mode starts on reset, the normal cycle runs without the radio");
     }
 }
 
@@ -277,7 +279,7 @@ uint32_t app_settings_charge_current_ma(void)
 esp_err_t app_settings_save(const app_settings_t *settings)
 {
     ESP_RETURN_ON_FALSE(settings != NULL, ESP_ERR_INVALID_ARG, TAG, "settings is NULL");
-    const char *bad = invalid_field(settings);
+    const char *bad = app_settings_invalid_field(settings);
     ESP_RETURN_ON_FALSE(bad == NULL, ESP_ERR_INVALID_ARG, TAG, "%s out of range", bad);
 
     nvs_handle_t nvs = 0;
@@ -311,6 +313,13 @@ esp_err_t app_settings_save(const app_settings_t *settings)
     SAVE(nvs_set_i32(nvs, KEY_SOIL_DRY, settings->soil_dry_mv));
     SAVE(nvs_set_i32(nvs, KEY_SOIL_WET, settings->soil_wet_mv));
     SAVE(nvs_set_u32(nvs, KEY_GENERATION, generation + 1));
+    if (err == ESP_OK) {
+        /* Retire the setup password. NOT_FOUND is fine: it was never made. */
+        const esp_err_t erase = nvs_erase_key(nvs, KEY_SETUP_PW);
+        if (erase != ESP_ERR_NVS_NOT_FOUND) {
+            err = erase;
+        }
+    }
     /* Last: until the commit, nothing above is guaranteed to be on flash, and
      * a cell pulled half way leaves the old settings standing (§8.5). */
     SAVE(nvs_commit(nvs));
@@ -338,4 +347,48 @@ esp_err_t app_settings_factory_reset(void)
     ESP_RETURN_ON_ERROR(err, TAG, "erasing the settings failed");
     ESP_LOGW(TAG, "factory reset: all settings erased");
     return ESP_OK;
+}
+
+/* No 0/O, 1/l/I: the password is read off an e-paper screen and typed by hand
+ * when a camera does not read the QR code. 56 symbols, 10 of them: ~58 bits,
+ * plenty for an access point that runs ten minutes at a time. */
+static const char PW_ALPHABET[] = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+void app_settings_setup_password(char *out)
+{
+    nvs_handle_t nvs = 0;
+    const esp_err_t open_err = nvs_open(NAMESPACE, NVS_READWRITE, &nvs);
+    if (open_err == ESP_OK) {
+        size_t size = APP_SETTINGS_SETUP_PW_LEN;
+        if (nvs_get_str(nvs, KEY_SETUP_PW, out, &size) == ESP_OK &&
+            strlen(out) == APP_SETTINGS_SETUP_PW_LEN - 1) {
+            nvs_close(nvs);
+            return;
+        }
+    }
+
+    /* esp_random() is a true RNG only while the radio or the bootloader's
+     * entropy source runs. The caller (app_setup.c) switches the entropy
+     * source on around this call, which is what makes it fit for a password. */
+    for (size_t i = 0; i < APP_SETTINGS_SETUP_PW_LEN - 1; i++) {
+        out[i] = PW_ALPHABET[esp_random() % (sizeof(PW_ALPHABET) - 1)];
+    }
+    out[APP_SETTINGS_SETUP_PW_LEN - 1] = '\0';
+
+    if (open_err == ESP_OK) {
+        esp_err_t err = nvs_set_str(nvs, KEY_SETUP_PW, out);
+        if (err == ESP_OK) {
+            err = nvs_commit(nvs);
+        }
+        nvs_close(nvs);
+        if (err == ESP_OK) {
+            ESP_LOGI(TAG, "new setup password generated and stored");
+            return;
+        }
+        ESP_LOGW(TAG, "setup password not stored (%s) - valid for this session only",
+                 esp_err_to_name(err));
+    } else {
+        ESP_LOGW(TAG, "NVS not writable (%s) - setup password valid for this session only",
+                 esp_err_to_name(open_err));
+    }
 }

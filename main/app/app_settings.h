@@ -65,10 +65,8 @@ typedef struct {
     int32_t soil_dry_mv;
     int32_t soil_wet_mv;
 
-    /* Incremented by every save. Home Assistant discovery is resent whenever
-     * it differs from the generation the last discovery was sent for - a
-     * software restart keeps RTC memory, so "once per cold boot" alone would
-     * miss a rename (§8.5). */
+    /* Incremented by every save; 0 = never saved. Diagnostic only - it says
+     * in the log whether and how often this device was set up. */
     uint32_t generation;
 } app_settings_t;
 
@@ -91,10 +89,24 @@ bool app_settings_use_network(void);
 /* 0.5 C of the configured capacity, capped at what the charger can deliver. */
 uint32_t app_settings_charge_current_ma(void);
 
+/* NULL if every field is in range, else the name of the first one that is
+ * not - for the setup page to show next to the input. Save runs the same
+ * check, so the page cannot accept what save would refuse. */
+const char *app_settings_invalid_field(const app_settings_t *settings);
+
 /* Validates and writes every field, increments the generation, commits. Does
  * not change the settings of the running wake - the caller restarts.
- * ESP_ERR_INVALID_ARG names the first field that is out of range. */
+ * Also retires the setup password, so the next setup session gets a new one
+ * and a QR code someone kept does not open it (product design §8.3). */
 esp_err_t app_settings_save(const app_settings_t *settings);
+
+/* The access point password for setup mode, per device, not per session: a
+ * QR code drawn before shipping has to stay valid (§8.3). Generated and stored
+ * on first use; out must hold APP_SETTINGS_SETUP_PW_LEN bytes. If NVS cannot
+ * store it, a fresh one is still returned - setup works, only the next session
+ * will not reuse it. */
+#define APP_SETTINGS_SETUP_PW_LEN 11 // 10 characters
+void app_settings_setup_password(char *out);
 
 /* Erases the namespace. After a restart the device is back to secrets.h and
  * config.h - unconfigured, on a board built without credentials. */
