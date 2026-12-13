@@ -138,8 +138,8 @@ static const char *TAG = "app";
 #define APP_DEBUG_WAIT_FOR_MONITOR_MS 2500
 
 /* 1 = start setup mode on every boot that is not a deep-sleep wake, configured
- * or not. The bench way in until K3 + K2 exists (product design §8.8 step 6),
- * and the only way in on a board whose secrets.h makes it count as configured.
+ * or not. A bench shortcut: on a running device, K3 then K2 does the same
+ * without a reflash (product design §8.1).
  * After the session - saved or timed out - the device restarts once into its
  * normal cycle, so flashing with this at 1 does not trap it in setup. 0 for a
  * board that is meant to be left alone: an unconfigured board starts setup by
@@ -825,31 +825,103 @@ static void measure_task(void *arg)
 #define SETUP_DONE_MAGIC 0x5e7a9d01u
 static RTC_NOINIT_ATTR uint32_t s_setup_done_magic;
 
-/* Setup mode starts on a boot that is not a deep-sleep wake, if the device is
- * not configured (product design §8.1) or APP_DEBUG_FORCE_SETUP asks for it.
- * Never on a timer wake: an unconfigured device on a cell would otherwise
- * bring up a 100 mA access point every five minutes.
+/* The way back into setup on a configured device (product design §8.1): K3
+ * wakes the board, then K2 held for SETUP_K2_HOLD_MS starts setup. K2 alone
+ * cannot do it - GPIO9 cannot wake deep sleep, and held at power-on it is the
+ * download-mode strap - so the window only exists after a K3 press, and a
+ * timer wake never pays for it.
+ *
+ * The window is the time for the press to *begin*; the hold may run past it.
+ * 3 s each: long enough to find the side button after pressing K3, and a hold
+ * long enough that brushing K2 while handling the pot does nothing. */
+#define SETUP_WINDOW_MS  3000
+#define SETUP_K2_HOLD_MS 3000
+#define SETUP_K2_POLL_MS 20   // the 10k/100 nF on the board already debounces
+#define SETUP_BLINK_MS   250
+
+static bool k2_down(void)
+{
+    return gpio_get_level(PIN_USER_BUTTON) == 0; // active low
+}
+
+/* Blinking blue: "press K2 now". Steady blue: "keep holding". Setup mode
+ * itself is steady blue too, so a held button runs straight into it with no
+ * change of colour - the LED only goes dark if the hold was too short. */
+static bool k2_requests_setup(void)
+{
+    const gpio_config_t io = {
+        .pin_bit_mask = 1ULL << PIN_USER_BUTTON,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE, // redundant with the board's 10k, harmless
+    };
+    if (gpio_config(&io) != ESP_OK) {
+        ESP_LOGW(TAG, "K2 input not configured - no setup window");
+        return false;
+    }
+
+    ESP_LOGI(TAG, "setup window: hold K2 for %d s within %d s to start setup",
+             SETUP_K2_HOLD_MS / 1000, SETUP_WINDOW_MS / 1000);
+    bool pressed = false;
+    for (int t = 0; t < SETUP_WINDOW_MS; t += SETUP_K2_POLL_MS) {
+        if (k2_down()) {
+            pressed = true;
+            break;
+        }
+        const bool on = (t / SETUP_BLINK_MS) % 2 == 0;
+        rgb_set(0, 0, on ? 255 : 0);
+        vTaskDelay(pdMS_TO_TICKS(SETUP_K2_POLL_MS));
+    }
+    if (!pressed) {
+        rgb_off();
+        ESP_LOGI(TAG, "setup window closed, K2 not pressed");
+        return false;
+    }
+
+    rgb_set(0, 0, 255);
+    for (int held = 0; held < SETUP_K2_HOLD_MS; held += SETUP_K2_POLL_MS) {
+        if (!k2_down()) {
+            rgb_off();
+            ESP_LOGI(TAG, "K2 released after %d ms - not starting setup", held);
+            return false;
+        }
+        vTaskDelay(pdMS_TO_TICKS(SETUP_K2_POLL_MS));
+    }
+    return true;
+}
+
+/* Setup mode starts in three cases (product design §8.1):
+ *   - K3, then K2 held: on any device, configured or not;
+ *   - a boot that is not a deep-sleep wake on a device that is not configured;
+ *   - the same boot with APP_DEBUG_FORCE_SETUP.
+ * Never by itself on a timer wake: an unconfigured device on a cell would
+ * otherwise bring up a 100 mA access point every five minutes.
  *
  * It does not return when it runs. Saved or timed out, the device restarts:
  * saved, so the new settings take effect from a clean boot; timed out, so the
- * normal cycle runs once from the top and goes to sleep. The restart after a
- * session skips setup once, or APP_DEBUG_FORCE_SETUP would loop forever. */
-static void run_setup_if_due(bool deep_sleep_wake)
+ * normal cycle runs once from the top and goes to sleep. A timeout changes
+ * nothing in NVS - the settings in force before the session stay in force.
+ * The restart after a session skips setup once, or APP_DEBUG_FORCE_SETUP
+ * would loop forever. */
+static void run_setup_if_due(bool deep_sleep_wake, bool k3_pressed)
 {
-    if (deep_sleep_wake) {
-        return;
-    }
-    if (s_setup_done_magic == SETUP_DONE_MAGIC) {
+    if (!deep_sleep_wake && s_setup_done_magic == SETUP_DONE_MAGIC) {
         s_setup_done_magic = 0;
         ESP_LOGI(TAG, "back from setup mode - normal cycle");
         return;
     }
-    const bool forced = APP_DEBUG_FORCE_SETUP;
-    if (!forced && app_settings_is_configured()) {
+    const char *why;
+    if (k3_pressed && k2_requests_setup()) {
+        why = "K3 then K2";
+    } else if (deep_sleep_wake) {
+        return;
+    } else if (APP_DEBUG_FORCE_SETUP) {
+        why = "APP_DEBUG_FORCE_SETUP is 1";
+    } else if (!app_settings_is_configured()) {
+        why = "not configured";
+    } else {
         return;
     }
-    ESP_LOGW(TAG, "%s - starting setup mode",
-             forced ? "APP_DEBUG_FORCE_SETUP is 1" : "not configured");
+    ESP_LOGW(TAG, "%s - starting setup mode", why);
 
     /* Blue while the access point is up: the one state in which the LED's
      * current is irrelevant next to the radio's. */
@@ -862,7 +934,7 @@ static void run_setup_if_due(bool deep_sleep_wake)
         ESP_LOGI(TAG, "settings saved - restarting");
         break;
     case APP_SETUP_TIMED_OUT:
-        ESP_LOGI(TAG, "setup timed out - restarting into the normal cycle");
+        ESP_LOGI(TAG, "setup timed out, settings unchanged - restarting into the normal cycle");
         break;
     case APP_SETUP_FAILED:
         ESP_LOGE(TAG, "setup mode failed - restarting into the normal cycle");
@@ -978,7 +1050,7 @@ void app_run(void)
     }
 #endif
 
-    run_setup_if_due(reset_reason == ESP_RST_DEEPSLEEP);
+    run_setup_if_due(reset_reason == ESP_RST_DEEPSLEEP, s_force_report);
 
     /* Only two wake sources are ever armed, the timer and ext1 on /INT, so a
      * deep-sleep wake that is not the timer is /INT - whatever the cause

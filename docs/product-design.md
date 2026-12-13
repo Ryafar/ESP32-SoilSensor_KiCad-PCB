@@ -416,7 +416,7 @@ stand-alone moisture display.
 |---|---|
 | **Out of the box** | The device was shipped in ship mode with the setup screen already drawn (§8.2). Holding K3 or plugging in USB powers it up, it finds no settings, and setup starts at once. |
 | **First start** | No settings saved in NVS, and none compiled in. The device goes straight into setup, with no button needed. |
-| **K3, then K2** | K3 wakes the board (it is the only button that can, §2). While the LED shows the setup window, **K2 held for 3 s** starts setup. |
+| **K3, then K2** | K3 wakes the board (it is the only button that can, §2). While the LED blinks blue - the setup window, 3 s - **K2 pressed and held for 3 s** starts setup. The LED turns steady blue as soon as K2 is down and stays blue through the session; released too early, it goes dark and the normal cycle runs. |
 
 Why K2 cannot do this alone: it is on GPIO9, which is not an LP GPIO, so it
 cannot wake deep sleep. It is also a strapping pin, so held low at power-on
@@ -427,8 +427,12 @@ K3 wake would work too depends on whether the strap is re-sampled on a
 deep-sleep wake; untested, so not relied on.
 
 The setup window opens only on a K3 wake, never on a timer wake, so it costs
-nothing in normal operation. Its length and LED colour are an open point
-(§8.7).
+nothing in normal operation; a K3 press costs 3 s more awake time.
+
+Setup entered this way starts from the settings in force: the page shows the
+current values, and empty password fields keep the stored passwords. If
+nothing is saved within the 10 minutes, nothing is written - the device
+restarts and carries on with the settings it had.
 
 A build whose `secrets.h` carries WiFi and MQTT credentials counts as
 configured. Development boards therefore keep working as they do today, and
@@ -568,8 +572,6 @@ offline mode costs the display exactly what the WiFi mode does.
 
 ### 8.7 Open points
 
-* **The setup window after K3:** its length (3 s proposed) and how the LED
-  shows it. It adds that much awake time to every K3 press, not to timer wakes.
 * **Whether unplugging USB wakes the board through `/INT`** (§8.2). It is a
   charger event and should pulse `/INT`; untested.
 * **How long K3 has to be held to end ship mode.** A charger datasheet value. It
@@ -613,8 +615,11 @@ Each step ends with something that can be tried on the board.
    log, the screen still updates.
 5. **First start → setup screen → ship mode** (§8.2). Test: erase the flash,
    watch it draw the screen and switch itself off, wake it with K3.
-6. **K3 then K2, captive portal, and the extras** ("measure now", battery
-   estimate, factory reset).
+6. **K3 then K2** - built, not yet verified on hardware. Test: on a
+   configured board, K3, then K2 held through the blinking; setup starts with
+   the current values on the page; let it time out and the old settings are
+   still in force. Still open in this step: **captive portal, and the
+   extras** ("measure now", battery estimate, factory reset).
 
 Where the code goes: `main/app/app_settings.c` loads and saves the settings in
 NVS; `main/app/app_setup.c` handles the access

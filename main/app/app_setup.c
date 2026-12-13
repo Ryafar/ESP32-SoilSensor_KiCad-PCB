@@ -197,6 +197,7 @@ static const char PAGE_HEAD[] =
     "label{display:block;margin:.5rem 0 .15rem;font-size:.9rem}"
     "input[type=text],input[type=password],input[type=number]{width:100%;box-sizing:border-box;"
     "padding:.55rem;font-size:1rem;border:1px solid #bbb;border-radius:.4rem}"
+    ".pw{-webkit-text-security:disc}"
     ".row{display:flex;gap:.6rem}.row>div{flex:1}"
     ".check{display:flex;align-items:center;gap:.5rem;margin:.5rem 0}"
     ".check input{width:1.2rem;height:1.2rem}"
@@ -225,17 +226,25 @@ static esp_err_t send_text_input(httpd_req_t *req, const char *label, const char
  *
  * Which is exactly what a password manager breaks: it reads two password
  * fields as a login and fills both with the same entry, so a save meant to
- * change nothing overwrites the WiFi and the MQTT password. autocomplete=off
- * is ignored by browsers for password fields; new-password is honoured, and
- * the data-* attributes are the opt-outs of 1Password, LastPass, Bitwarden
- * and Dashlane, which do their own field detection. */
+ * change nothing overwrites the WiFi and the MQTT password. Opting out with
+ * autocomplete=new-password and the managers' data-* attributes was not
+ * enough: KeePass on Android, through Android's autofill, still offered to
+ * fill both. Every manager recognises a password by type=password, so these
+ * are plain text fields that the stylesheet masks (.pw). A browser without
+ * -webkit-text-security (older Firefox) shows the text - acceptable on a page
+ * only reachable from the device's own access point. Filling one field on
+ * purpose, from a manager's own keyboard or by pasting, still works.
+ *
+ * autocapitalize/autocorrect/spellcheck off because a text field gets the
+ * phone keyboard's word handling, which a password field never does. */
 static esp_err_t send_password_input(httpd_req_t *req, const char *label, const char *name,
                                      bool is_set)
 {
     return sendf(req,
-                 "<label for=%s>%s</label><input type=password id=%s name=%s "
-                 "autocomplete=new-password data-1p-ignore data-lpignore=true "
-                 "data-bwignore data-form-type=other placeholder='%s'>",
+                 "<label for=%s>%s</label><input type=text class=pw id=%s name=%s "
+                 "autocomplete=off autocapitalize=off autocorrect=off spellcheck=false "
+                 "data-1p-ignore data-lpignore=true data-bwignore data-form-type=other "
+                 "placeholder='%s'>",
                  name, label, name, name, is_set ? "unchanged" : "not set");
 }
 
