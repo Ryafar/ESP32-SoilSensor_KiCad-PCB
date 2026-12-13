@@ -144,7 +144,7 @@ static const char *TAG = "app";
  * normal cycle, so flashing with this at 1 does not trap it in setup. 0 for a
  * board that is meant to be left alone: an unconfigured board starts setup by
  * itself either way. */
-#define APP_DEBUG_FORCE_SETUP 1
+#define APP_DEBUG_FORCE_SETUP 0
 
 /* Bench overrides for the battery branches, which are otherwise untestable
  * without draining a cell for days or hanging a supply off the connector.
@@ -945,9 +945,10 @@ void app_run(void)
     }
     app_settings_load();
     ESP_LOGI(TAG, "measuring every %" PRIu32 " s, publishing every %" PRIu32
-                  " measurements, charge current %" PRIu32 " mA",
+                  " measurements, charge current %" PRIu32 " mA%s",
              app_settings()->interval_s, app_settings()->publish_every,
-             app_settings_charge_current_ma());
+             app_settings_charge_current_ma(),
+             app_settings()->battery_confirmed ? "" : " (safe default - battery not set in setup)");
 
     const esp_err_t err = init_drivers();
     if (err != ESP_OK) {

@@ -1,5 +1,6 @@
 #include "app_screen.h"
 
+#include "app_settings.h"
 #include "config.h"
 #include "eink_canvas.h"
 #include "qrcode.h"
@@ -25,24 +26,75 @@
 #define BATTERY_NUB_W 5
 #define BATTERY_NUB_H 10
 
-/* Sized so the widest case - "100%" - still clears the margins, since that is
- * the one that decides the digit width and every narrower reading is centred
- * inside it anyway. */
-#define VALUE_Y 62
-#define VALUE_DIGIT_W 40
-#define VALUE_DIGIT_H 78
-#define VALUE_STROKE 10
-#define VALUE_GAP 9
-#define PERCENT_W 28
-#define PERCENT_H 38
-#define PERCENT_STROKE 6
-#define PERCENT_GAP 8
+/* The battery percentage, left of the icon and right-aligned to it, so the
+ * number grows leftwards into the empty middle of the header. */
+#define BATTERY_TEXT_RIGHT (BATTERY_X - 6)
+#define BATTERY_TEXT_Y (HEADER_Y + 2)
+#define BATTERY_DIGIT_W 11
+#define BATTERY_DIGIT_H 20
+#define BATTERY_DIGIT_STROKE 3
+#define BATTERY_DIGIT_GAP 2
+#define BATTERY_PERCENT_GAP 2
+#define BATTERY_PERCENT_W 9
+#define BATTERY_PERCENT_H 12
+#define BATTERY_PERCENT_STROKE 2
+
+/* The moisture number and bar, in two sizes: the full one fills the screen,
+ * the compact one leaves room for the climate row. Both are sized so the
+ * widest case - "100%" - still clears the margins, since that is the one that
+ * decides the digit width and every narrower reading is centred inside it
+ * anyway. Compact is still the largest thing on the glass: moisture is what
+ * the device is for. */
+typedef struct {
+    int value_y;
+    int digit_w;
+    int digit_h;
+    int stroke;
+    int gap;
+    int percent_w;
+    int percent_h;
+    int percent_stroke;
+    int percent_gap;
+    int bar_y;
+    int bar_h;
+} moisture_layout_t;
+
+static const moisture_layout_t LAYOUT_FULL = {
+    .value_y = 62, .digit_w = 40, .digit_h = 78, .stroke = 10, .gap = 9,
+    .percent_w = 28, .percent_h = 38, .percent_stroke = 6, .percent_gap = 8,
+    .bar_y = 162, .bar_h = 26,
+};
+
+static const moisture_layout_t LAYOUT_COMPACT = {
+    .value_y = 50, .digit_w = 34, .digit_h = 64, .stroke = 9, .gap = 8,
+    .percent_w = 24, .percent_h = 32, .percent_stroke = 5, .percent_gap = 7,
+    .bar_y = 124, .bar_h = 18,
+};
 
 #define BAR_X MARGIN
-#define BAR_Y 162
 #define BAR_W (EINK_CANVAS_WIDTH - 2 * MARGIN)
-#define BAR_H 26
 #define BAR_WALL 3
+
+/* The climate row: soil temperature, air temperature, air humidity, one cell
+ * each, left to right. Whole numbers only - a tenth of a degree is below what
+ * the sensors' placement can honestly claim (product design §6.3), and two
+ * digits are what fits at a readable size. */
+#define ROW_Y 156
+#define ROW_CELL_W ((EINK_CANVAS_WIDTH - 2 * MARGIN) / 3)
+#define ROW_DIGIT_W 15
+#define ROW_DIGIT_H 28
+#define ROW_STROKE 4
+#define ROW_GAP 3
+#define ROW_ICON_W 12
+/* The widest normal cell, "drop 45%", is 12 + 3 + 33 + 2 + 10 = 60 of the
+ * 61 pixels; widening any of these drops the icon from that cell. */
+#define ROW_ICON_GAP 3
+#define ROW_UNIT_GAP 2
+#define ROW_MINUS_W 8
+#define ROW_DEGREE_R 4
+#define ROW_PERCENT_W 10
+#define ROW_PERCENT_H 16
+#define ROW_PERCENT_STROKE 2
 
 /* Drawn around everything when the cell is nearly empty. Deliberately loud:
  * this is the one state where the reading on the screen matters less than the
@@ -138,17 +190,168 @@ static void draw_battery(int x, int y, int percent, bool charging, eink_color_t 
     }
 }
 
-static void draw_bar(int percent, eink_color_t color)
+static void draw_bar(const moisture_layout_t *l, int percent, eink_color_t color)
 {
-    eink_canvas_rect(BAR_X, BAR_Y, BAR_W, BAR_H, BAR_WALL, color);
+    eink_canvas_rect(BAR_X, l->bar_y, BAR_W, l->bar_h, BAR_WALL, color);
     if (percent <= 0) {
         return;
     }
 
     const int inset = BAR_WALL + 2;
     const int track_w = BAR_W - 2 * inset;
-    eink_canvas_fill_rect(BAR_X + inset, BAR_Y + inset, track_w * percent / 100,
-                          BAR_H - 2 * inset, color);
+    eink_canvas_fill_rect(BAR_X + inset, l->bar_y + inset, track_w * percent / 100,
+                          l->bar_h - 2 * inset, color);
+}
+
+/* The number beside the icon. It is the same linear voltage estimate the icon
+ * draws, so the two always agree - and it is as rough as the icon: a LiPo's
+ * voltage is flat across most of its charge, so 50 % here is not half the
+ * remaining runtime. A failed reading shows dashes, not 0 %. */
+static void draw_battery_percent(int battery_mv, eink_color_t color)
+{
+    const int value = battery_mv < 0 ? -1 : battery_percent(battery_mv);
+    const int number_w =
+        eink_canvas_number_width(value, BATTERY_DIGIT_W, BATTERY_DIGIT_GAP);
+    const int x = BATTERY_TEXT_RIGHT - BATTERY_PERCENT_W - BATTERY_PERCENT_GAP - number_w;
+
+    eink_canvas_number(x, BATTERY_TEXT_Y, BATTERY_DIGIT_W, BATTERY_DIGIT_H,
+                       BATTERY_DIGIT_STROKE, BATTERY_DIGIT_GAP, value, color);
+    eink_canvas_percent(BATTERY_TEXT_RIGHT - BATTERY_PERCENT_W, BATTERY_TEXT_Y,
+                        BATTERY_PERCENT_W, BATTERY_PERCENT_H, BATTERY_PERCENT_STROKE, color);
+}
+
+/* ---------------------------------------------------------------------------
+ * Climate row
+ * --------------------------------------------------------------------------- */
+
+typedef enum {
+    ICON_SOIL_TEMP,
+    ICON_AIR_TEMP,
+    ICON_HUMIDITY,
+} row_icon_t;
+
+typedef enum {
+    UNIT_DEGREE,
+    UNIT_PERCENT,
+} row_unit_t;
+
+/* A thermometer, ROW_DIGIT_H tall: stem and bulb. The soil one has a ground
+ * line across the lower stem - "stuck in the soil" - which is the whole
+ * difference between the two temperatures at a glance. */
+static void draw_thermometer(int x, int y, bool in_ground)
+{
+    const int cx = x + ROW_ICON_W / 2;
+    const int bulb_r = 5;
+    const int bulb_cy = y + ROW_DIGIT_H - bulb_r;
+    eink_canvas_fill_rect(cx - 2, y, 4, ROW_DIGIT_H - bulb_r, EINK_BLACK);
+    eink_canvas_disc(cx, bulb_cy, bulb_r, EINK_BLACK);
+    if (in_ground) {
+        eink_canvas_fill_rect(x - 1, y + ROW_DIGIT_H / 2, ROW_ICON_W + 2, 2, EINK_BLACK);
+    }
+}
+
+static void draw_row_icon(int x, int y, row_icon_t icon)
+{
+    switch (icon) {
+    case ICON_SOIL_TEMP:
+        draw_thermometer(x, y, true);
+        break;
+    case ICON_AIR_TEMP:
+        draw_thermometer(x, y, false);
+        break;
+    case ICON_HUMIDITY:
+        /* The same drop as the header, small: humidity is water in the air. */
+        draw_drop(x + ROW_ICON_W / 2, y + ROW_DIGIT_H - 6, 5, EINK_BLACK);
+        break;
+    }
+}
+
+static int unit_width(row_unit_t unit)
+{
+    return unit == UNIT_DEGREE ? 2 * ROW_DEGREE_R : ROW_PERCENT_W;
+}
+
+static void draw_unit(int x, int y, row_unit_t unit)
+{
+    if (unit == UNIT_DEGREE) {
+        /* A ring: wide enough at radius 4 that the hole survives the panel,
+         * unlike the percent sign's rings (see eink_canvas_percent). */
+        eink_canvas_disc(x + ROW_DEGREE_R, y + ROW_DEGREE_R, ROW_DEGREE_R, EINK_BLACK);
+        eink_canvas_disc(x + ROW_DEGREE_R, y + ROW_DEGREE_R, ROW_DEGREE_R - 2, EINK_WHITE);
+    } else {
+        eink_canvas_percent(x, y, ROW_PERCENT_W, ROW_PERCENT_H, ROW_PERCENT_STROKE, EINK_BLACK);
+    }
+}
+
+/* Hundredths to the nearest whole number, half away from zero. */
+static int round_centi(int32_t centi)
+{
+    return centi >= 0 ? (int)((centi + 50) / 100) : -(int)((-centi + 50) / 100);
+}
+
+/* One cell: icon, value, unit, centred in the cell. `valid` false draws two
+ * dashes - the sensor is on but gave no reading, which is not the same as a
+ * value. The icon is dropped when the content would not fit the cell, which
+ * only a two-digit frost reading does. */
+static void draw_row_cell(int cell, row_icon_t icon, bool valid, int value, row_unit_t unit)
+{
+    const bool negative = valid && value < 0;
+    const int magnitude = negative ? -value : value;
+    const int digits = !valid ? 2 : (magnitude >= 10 ? 2 : 1);
+    const int number_w = digits * ROW_DIGIT_W + (digits - 1) * ROW_GAP;
+    const int value_w = (negative ? ROW_MINUS_W + ROW_GAP : 0) + number_w + ROW_UNIT_GAP +
+                        unit_width(unit);
+
+    bool with_icon = true;
+    int content_w = ROW_ICON_W + ROW_ICON_GAP + value_w;
+    if (content_w > ROW_CELL_W) {
+        with_icon = false;
+        content_w = value_w;
+    }
+
+    int x = MARGIN + cell * ROW_CELL_W + (ROW_CELL_W - content_w) / 2;
+    if (with_icon) {
+        draw_row_icon(x, ROW_Y, icon);
+        x += ROW_ICON_W + ROW_ICON_GAP;
+    }
+    if (negative) {
+        eink_canvas_fill_rect(x, ROW_Y + (ROW_DIGIT_H - ROW_STROKE) / 2, ROW_MINUS_W, ROW_STROKE,
+                              EINK_BLACK);
+        x += ROW_MINUS_W + ROW_GAP;
+    }
+    if (valid) {
+        eink_canvas_number(x, ROW_Y, ROW_DIGIT_W, ROW_DIGIT_H, ROW_STROKE, ROW_GAP, magnitude,
+                           EINK_BLACK);
+    } else {
+        for (int i = 0; i < digits; i++) {
+            eink_canvas_digit(x + i * (ROW_DIGIT_W + ROW_GAP), ROW_Y, ROW_DIGIT_W, ROW_DIGIT_H,
+                              ROW_STROKE, -1, EINK_BLACK);
+        }
+    }
+    x += number_w + ROW_UNIT_GAP;
+    draw_unit(x, ROW_Y, unit);
+}
+
+/* A sensor switched off in the settings leaves its cell empty; one that is on
+ * but did not answer shows dashes. The sample cannot tell the two apart (see
+ * app_sample.h), the settings can. */
+static void draw_climate_row(const app_sample_t *sample)
+{
+    const app_settings_t *settings = app_settings();
+
+    if (settings->soil_temperature) {
+        draw_row_cell(0, ICON_SOIL_TEMP, sample->has_soil_temp,
+                      round_centi(sample->soil_temp_centi_c), UNIT_DEGREE);
+    }
+    if (settings->air) {
+        draw_row_cell(1, ICON_AIR_TEMP, sample->has_air, round_centi(sample->air_temp_centi_c),
+                      UNIT_DEGREE);
+        /* 100 % would be three digits and does not fit the cell; a sensor that
+         * reads saturated air is shown as 99, which is what the eye needs. */
+        int rh = round_centi(sample->air_rh_centi_pct);
+        rh = rh > 99 ? 99 : (rh < 0 ? 0 : rh);
+        draw_row_cell(2, ICON_HUMIDITY, sample->has_air, rh, UNIT_PERCENT);
+    }
 }
 
 void app_screen_draw(const app_sample_t *sample, bool battery_low)
@@ -162,28 +365,44 @@ void app_screen_draw(const app_sample_t *sample, bool battery_low)
     /* The drop stays black: it is the label for the reading, not part of it.
      * Colouring both the icon and the number would leave nothing to compare
      * the colour against. */
+    const eink_color_t battery_color = battery_low ? EINK_ACCENT : EINK_BLACK;
     draw_drop(DROP_CX, DROP_CY, DROP_RADIUS, EINK_BLACK);
     draw_battery(BATTERY_X, BATTERY_Y, battery_percent(sample->battery_mv), sample->charging,
-                 battery_low ? EINK_ACCENT : EINK_BLACK);
+                 battery_color);
+    const app_settings_t *settings = app_settings();
+    if (settings->screen_battery_percent) {
+        draw_battery_percent(sample->battery_mv, battery_color);
+    }
+
+    /* The climate row only when it would show something: switched off in the
+     * settings, or with both its sensors off, the moisture number gets the
+     * whole screen back. */
+    const bool climate_row =
+        settings->screen_climate && (settings->soil_temperature || settings->air);
+    const moisture_layout_t *l = climate_row ? &LAYOUT_COMPACT : &LAYOUT_FULL;
 
     /* The number and the percent sign are centred as one block, so 8 % and
      * 100 % both sit in the middle instead of the number wandering. */
-    const int number_w = eink_canvas_number_width(sample->soil_percent, VALUE_DIGIT_W, VALUE_GAP);
-    const int block_w = number_w + PERCENT_GAP + PERCENT_W;
+    const int number_w = eink_canvas_number_width(sample->soil_percent, l->digit_w, l->gap);
+    const int block_w = number_w + l->percent_gap + l->percent_w;
     const int block_x = (EINK_CANVAS_WIDTH - block_w) / 2;
 
     /* Number and bar share the colour, so the reading says "water me" from
      * across the room without anyone reading the digits. */
     const eink_color_t value_color = moisture_color(sample->soil_percent);
 
-    eink_canvas_number(block_x, VALUE_Y, VALUE_DIGIT_W, VALUE_DIGIT_H, VALUE_STROKE, VALUE_GAP,
+    eink_canvas_number(block_x, l->value_y, l->digit_w, l->digit_h, l->stroke, l->gap,
                        sample->soil_percent, value_color);
-    eink_canvas_percent(block_x + number_w + PERCENT_GAP, VALUE_Y, PERCENT_W, PERCENT_H,
-                        PERCENT_STROKE, value_color);
+    eink_canvas_percent(block_x + number_w + l->percent_gap, l->value_y, l->percent_w,
+                        l->percent_h, l->percent_stroke, value_color);
 
     /* An empty outline for "no reading" rather than a bar at zero, which would
      * claim bone-dry soil the sensor never measured. */
-    draw_bar(sample->soil_percent < 0 ? 0 : sample->soil_percent, value_color);
+    draw_bar(l, sample->soil_percent < 0 ? 0 : sample->soil_percent, value_color);
+
+    if (climate_row) {
+        draw_climate_row(sample);
+    }
 
     if (battery_low) {
         eink_canvas_rect(0, 0, EINK_CANVAS_WIDTH, EINK_CANVAS_HEIGHT, ALERT_FRAME_THICKNESS,

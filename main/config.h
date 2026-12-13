@@ -173,6 +173,10 @@
  * of stopping the cycle. */
 #define DEFAULT_SENSOR_SOIL_TEMPERATURE 1   // TMP112 at the spike tip
 #define DEFAULT_SENSOR_AIR              1   // AHT20, temperature + humidity
+/* Climate row on the screen. Off, or with both climate sensors off, the screen
+ * keeps the original layout with the larger moisture number. */
+#define DEFAULT_SCREEN_CLIMATE          1
+#define DEFAULT_SCREEN_BATTERY_PERCENT  1   // number beside the battery icon
 
 /* --- Charger configuration ----------------------------------------------- */
 /* The 10 mA reset default must be overwritten, and the charger watchdog reverts
@@ -188,6 +192,14 @@
 #define BATTERY_CAPACITY_MAH        500
 #define BATTERY_CHARGE_RATE_PERCENT 50
 #define BATTERY_CHARGE_CURRENT_MA   (BATTERY_CAPACITY_MAH * BATTERY_CHARGE_RATE_PERCENT / 100)
+
+/* Until someone has entered the cell's capacity in setup, nobody has said what
+ * is fitted - so the capacity above is a guess, and charging at 0.5C of a guess
+ * is not safe. 100 mA is 0.5C of a 200 mAh cell, about the smallest pouch cell
+ * anyone would put in this enclosure; a larger cell just charges slower until
+ * setup. The charger's own reset default (10 mA) is lower still, so nothing
+ * before the firmware's first write is ever above this either. */
+#define CHARGE_CURRENT_UNCONFIRMED_MA 100
 
 /* --- Battery measurement -------------------------------------------------- */
 /* 1:2 divider, 2 x 100 kOhm with 100 nF to GND. Kept as a number rather than a

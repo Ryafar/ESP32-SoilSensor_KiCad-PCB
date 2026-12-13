@@ -53,6 +53,10 @@ typedef struct {
     bool soil_temperature; // TMP112 at the spike tip
     bool air;              // AHT20: temperature and humidity, one part, one switch
 
+    /* Screen. */
+    bool screen_climate;   // climate row under the moisture bar
+    bool screen_battery_percent; // number beside the battery icon
+
     /* Timing. */
     uint32_t interval_s;     // between measurements
     uint32_t publish_every;  // every n-th measurement talks to the broker
@@ -60,6 +64,7 @@ typedef struct {
     /* Hardware. The charge current follows from the capacity, see
      * app_settings_charge_current_ma(). */
     uint32_t battery_mah;
+    bool battery_confirmed; // capacity came from setup (NVS), not a default; not stored
 
     /* Soil calibration, the probe's output at the two ends of the scale. */
     int32_t soil_dry_mv;
@@ -86,7 +91,9 @@ bool app_settings_is_configured(void);
 /* True if this wake should bring the radio up at all. */
 bool app_settings_use_network(void);
 
-/* 0.5 C of the configured capacity, capped at what the charger can deliver. */
+/* 0.5 C of the configured capacity, capped at what the charger can deliver -
+ * once the capacity was entered in setup. Before that, the capacity is only
+ * config.h's guess, and the current is CHARGE_CURRENT_UNCONFIRMED_MA. */
 uint32_t app_settings_charge_current_ma(void);
 
 /* NULL if every field is in range, else the name of the first one that is

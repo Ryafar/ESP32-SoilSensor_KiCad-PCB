@@ -26,6 +26,8 @@ static const char *TAG = "app_settings";
 #define KEY_NAME         "name"
 #define KEY_SOIL_TEMP    "sens_soil_t"
 #define KEY_AIR          "sens_air"
+#define KEY_SCREEN_CLIM  "scr_climate"
+#define KEY_SCREEN_BATT  "scr_batt_pct"
 #define KEY_INTERVAL     "interval_s"
 #define KEY_PUBLISH      "publish_n"
 #define KEY_BATTERY      "battery_mah"
@@ -198,6 +200,10 @@ void app_settings_load(void)
     const char *src_soil_t = load_bool(nvs, have_nvs, KEY_SOIL_TEMP, &s->soil_temperature,
                                        DEFAULT_SENSOR_SOIL_TEMPERATURE);
     const char *src_air = load_bool(nvs, have_nvs, KEY_AIR, &s->air, DEFAULT_SENSOR_AIR);
+    const char *src_screen = load_bool(nvs, have_nvs, KEY_SCREEN_CLIM, &s->screen_climate,
+                                       DEFAULT_SCREEN_CLIMATE);
+    const char *src_batt = load_bool(nvs, have_nvs, KEY_SCREEN_BATT, &s->screen_battery_percent,
+                                     DEFAULT_SCREEN_BATTERY_PERCENT);
     const char *src_interval = load_u32(nvs, have_nvs, KEY_INTERVAL, &s->interval_s,
                                         MEASUREMENT_INTERVAL_S, INTERVAL_MIN_S,
                                         INTERVAL_MAX_S);
@@ -207,6 +213,7 @@ void app_settings_load(void)
     const char *src_battery = load_u32(nvs, have_nvs, KEY_BATTERY, &s->battery_mah,
                                        BATTERY_CAPACITY_MAH, BATTERY_MIN_MAH,
                                        BATTERY_MAX_MAH);
+    s->battery_confirmed = src_battery == SRC_NVS;
     const char *src_dry = load_i32(nvs, have_nvs, KEY_SOIL_DRY, &s->soil_dry_mv,
                                    SOIL_CALIBRATION_DRY_MV);
     const char *src_wet = load_i32(nvs, have_nvs, KEY_SOIL_WET, &s->soil_wet_mv,
@@ -241,9 +248,11 @@ void app_settings_load(void)
                  s->mqtt_uri, src_uri, set_or_empty(s->mqtt_username), src_user,
                  set_or_empty(s->mqtt_password), src_mqtt_pw);
     }
-    ESP_LOGI(TAG, "name \"%s\" (%s) | soil temperature %s (%s), air %s (%s)",
+    ESP_LOGI(TAG, "name \"%s\" (%s) | soil temperature %s (%s), air %s (%s) | "
+                  "screen: climate %s (%s), battery %% %s (%s)",
              s->device_name, src_name, s->soil_temperature ? "on" : "off", src_soil_t,
-             s->air ? "on" : "off", src_air);
+             s->air ? "on" : "off", src_air, s->screen_climate ? "on" : "off", src_screen,
+             s->screen_battery_percent ? "on" : "off", src_batt);
     ESP_LOGI(TAG, "every %" PRIu32 " s (%s), publish every %" PRIu32 " (%s) | battery %" PRIu32
                   " mAh (%s) | soil dry %" PRId32 " mV (%s), wet %" PRId32 " mV (%s)",
              s->interval_s, src_interval, s->publish_every, src_publish, s->battery_mah,
@@ -272,6 +281,9 @@ bool app_settings_use_network(void)
 
 uint32_t app_settings_charge_current_ma(void)
 {
+    if (!s_settings.battery_confirmed) {
+        return CHARGE_CURRENT_UNCONFIRMED_MA;
+    }
     const uint32_t ma = s_settings.battery_mah * BATTERY_CHARGE_RATE_PERCENT / 100;
     return ma > CHARGE_CURRENT_MAX_MA ? CHARGE_CURRENT_MAX_MA : ma;
 }
@@ -307,6 +319,8 @@ esp_err_t app_settings_save(const app_settings_t *settings)
     SAVE(nvs_set_str(nvs, KEY_NAME, settings->device_name));
     SAVE(nvs_set_u8(nvs, KEY_SOIL_TEMP, settings->soil_temperature));
     SAVE(nvs_set_u8(nvs, KEY_AIR, settings->air));
+    SAVE(nvs_set_u8(nvs, KEY_SCREEN_CLIM, settings->screen_climate));
+    SAVE(nvs_set_u8(nvs, KEY_SCREEN_BATT, settings->screen_battery_percent));
     SAVE(nvs_set_u32(nvs, KEY_INTERVAL, settings->interval_s));
     SAVE(nvs_set_u32(nvs, KEY_PUBLISH, settings->publish_every));
     SAVE(nvs_set_u32(nvs, KEY_BATTERY, settings->battery_mah));

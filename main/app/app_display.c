@@ -15,6 +15,14 @@ static const char *TAG = "app_display";
  * enough that ADC noise does not trigger a 21-second refresh. */
 #define BATTERY_COMPARE_STEP_MV 50
 
+/* The climate row shows whole numbers, but redrawing whenever the rounded
+ * value flips would redraw a room sitting at 21.5 degrees on every other
+ * wake. So a value has to move this far from what is on the glass first:
+ * a degree, or three points of humidity - which the AHT20's own accuracy
+ * (±2 %RH) could not resolve more finely anyway. */
+#define TEMP_REDRAW_STEP_CENTI 100
+#define RH_REDRAW_STEP_CENTI 300
+
 /* What the glass is currently showing, in the terms that decide the picture. */
 typedef struct {
     int soil_percent;
@@ -22,6 +30,11 @@ typedef struct {
     int battery_step;
     bool charging;
     bool battery_low;
+    bool has_soil_temp;
+    int32_t soil_temp_centi_c;
+    bool has_air;
+    int32_t air_temp_centi_c;
+    int32_t air_rh_centi_pct;
 } shown_state_t;
 
 /* Both survive deep sleep, and that is the difference between a device that
@@ -57,7 +70,33 @@ static shown_state_t state_of(const app_sample_t *sample, bool battery_low)
         .battery_step = sample->battery_mv / BATTERY_COMPARE_STEP_MV,
         .charging = sample->charging,
         .battery_low = battery_low,
+        .has_soil_temp = sample->has_soil_temp,
+        .soil_temp_centi_c = sample->soil_temp_centi_c,
+        .has_air = sample->has_air,
+        .air_temp_centi_c = sample->air_temp_centi_c,
+        .air_rh_centi_pct = sample->air_rh_centi_pct,
     };
+}
+
+static bool moved(int32_t a, int32_t b, int32_t step)
+{
+    return (a > b ? a - b : b - a) >= step;
+}
+
+/* A sensor appearing or disappearing - switched in setup, or failing - always
+ * redraws: dashes and a number are not a small difference. */
+static bool climate_differs(const shown_state_t *a, const shown_state_t *b)
+{
+    if (a->has_soil_temp != b->has_soil_temp || a->has_air != b->has_air) {
+        return true;
+    }
+    if (a->has_soil_temp &&
+        moved(a->soil_temp_centi_c, b->soil_temp_centi_c, TEMP_REDRAW_STEP_CENTI)) {
+        return true;
+    }
+    return a->has_air &&
+           (moved(a->air_temp_centi_c, b->air_temp_centi_c, TEMP_REDRAW_STEP_CENTI) ||
+            moved(a->air_rh_centi_pct, b->air_rh_centi_pct, RH_REDRAW_STEP_CENTI));
 }
 
 static bool differs(const shown_state_t *a, const shown_state_t *b)
@@ -74,7 +113,7 @@ static bool differs(const shown_state_t *a, const shown_state_t *b)
 
     return soil_moved >= SOIL_DISPLAY_STEP_PERCENT || a->soil_level != b->soil_level ||
            a->battery_step != b->battery_step || a->charging != b->charging ||
-           a->battery_low != b->battery_low;
+           a->battery_low != b->battery_low || climate_differs(a, b);
 }
 
 static esp_err_t panel_up(void)

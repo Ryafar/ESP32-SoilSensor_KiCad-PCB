@@ -33,6 +33,11 @@ would actually differ** - two gates, both load-bearing:
   jitters and every jitter would look like a change. `SOIL_DISPLAY_STEP_PERCENT`
   requires two points of movement - unless a colour threshold is crossed, or the
   reading appears or disappears, which redraw immediately.
+* The climate row under the moisture bar (soil temperature, air temperature,
+  air humidity, whole numbers; empty cell when the sensor is switched off,
+  dashes when it failed; a setting, see §8.4) has the same kind of gate: a temperature has to move
+  1 °C and humidity 3 points from what is on the glass. Redrawing whenever the
+  rounded number flips would redraw a room sitting at x.5 degrees every cycle.
 
 The panel rail goes down after every refresh - e-paper holds its image with no
 power - and the comparison state lives in RTC memory, so both gates keep working
@@ -485,9 +490,11 @@ Three properties of the board make this work without any extra part:
 | | **Use without WiFi** | off | a button: saves offline mode (§8.5) instead of WiFi and MQTT |
 | Identity | Device name | "Soil Sensor" | 1–32 characters |
 | Measurements | Soil temperature, air (§6.3) | on, on | on/off |
+| Screen | Temperature and humidity row on the screen | on | on/off; off, or with both sensors off, the moisture number gets the full screen |
+| Screen | Battery level in % beside the icon | on | on/off; a linear voltage estimate, as rough as the icon |
 | Timing | Measurement interval | 5 min | 1–60 min |
 | | Publish every n-th measurement | 6 | 1–12 |
-| Hardware | Battery capacity | 500 mAh | 100–2000 mAh, charge current = 0.5 C, capped at 1000 mA |
+| Hardware | Battery capacity | 500 mAh | 100–2000 mAh, charge current = 0.5 C, capped at 1000 mA; until a capacity is saved in setup, 100 mA whatever the default says (`CHARGE_CURRENT_UNCONFIRMED_MA`) |
 | Calibration | Soil dry and wet point | `config.h` | in mV, with a **measure now** button next to each that reads the probe live |
 | Maintenance | – | – | shows firmware version and MAC; **factory reset** clears NVS |
 

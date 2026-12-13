@@ -300,6 +300,10 @@ static esp_err_t send_form(httpd_req_t *req, const app_settings_t *s,
     send(req, "<small>Soil moisture and the battery are always measured.</small>");
     send_checkbox(req, "Soil temperature (spike tip)", "soil_temp", s->soil_temperature);
     send_checkbox(req, "Air temperature and humidity", "air", s->air);
+    send_checkbox(req, "Show temperature and humidity on the screen (smaller moisture number)",
+                  "screen_climate", s->screen_climate);
+    send_checkbox(req, "Show battery level in % on the screen", "screen_batt",
+                  s->screen_battery_percent);
 
     send(req, "<h2>Timing</h2>");
     send_number_input(req, "Measure every (minutes)", "interval_min",
@@ -414,6 +418,8 @@ static esp_err_t handle_save(httpd_req_t *req)
     candidate.offline = get_field(body, "offline", value, sizeof(value));
     candidate.soil_temperature = get_field(body, "soil_temp", value, sizeof(value));
     candidate.air = get_field(body, "air", value, sizeof(value));
+    candidate.screen_climate = get_field(body, "screen_climate", value, sizeof(value));
+    candidate.screen_battery_percent = get_field(body, "screen_batt", value, sizeof(value));
 
     get_field(body, "wifi_ssid", candidate.wifi_ssid, sizeof(candidate.wifi_ssid));
     if (get_field(body, "wifi_pw", value, sizeof(value)) && value[0] != '\0') {
