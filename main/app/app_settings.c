@@ -28,6 +28,8 @@ static const char *TAG = "app_settings";
 #define KEY_AIR          "sens_air"
 #define KEY_SCREEN_CLIM  "scr_climate"
 #define KEY_SCREEN_BATT  "scr_batt_pct"
+#define KEY_LED_MODE     "led_mode"
+#define KEY_LED_BRIGHT   "led_bright"
 #define KEY_INTERVAL     "interval_s"
 #define KEY_PUBLISH      "publish_n"
 #define KEY_BATTERY      "battery_mah"
@@ -44,6 +46,8 @@ static const char *TAG = "app_settings";
 #define PUBLISH_MAX           12
 #define BATTERY_MIN_MAH       100
 #define BATTERY_MAX_MAH       2000
+#define LED_BRIGHTNESS_MIN    1   // 0 would be "off" twice; that is the mode's job
+#define LED_BRIGHTNESS_MAX    255
 #define SOIL_MV_MIN           0
 #define SOIL_MV_MAX           3300
 #define WIFI_PW_MIN           8   // WPA2 passphrase; empty means an open network
@@ -82,6 +86,10 @@ const char *app_settings_invalid_field(const app_settings_t *s)
     }
     if (strlen(s->device_name) == 0) {
         return "device_name";
+    }
+    if (s->led_mode > APP_LED_ALL ||
+        !in_range_u32(s->led_brightness, LED_BRIGHTNESS_MIN, LED_BRIGHTNESS_MAX)) {
+        return "led";
     }
     if (!in_range_u32(s->interval_s, INTERVAL_MIN_S, INTERVAL_MAX_S)) {
         return "interval_s";
@@ -204,6 +212,11 @@ void app_settings_load(void)
                                        DEFAULT_SCREEN_CLIMATE);
     const char *src_batt = load_bool(nvs, have_nvs, KEY_SCREEN_BATT, &s->screen_battery_percent,
                                      DEFAULT_SCREEN_BATTERY_PERCENT);
+    const char *src_led_mode = load_u32(nvs, have_nvs, KEY_LED_MODE, &s->led_mode,
+                                        DEFAULT_LED_MODE, APP_LED_OFF, APP_LED_ALL);
+    const char *src_led_bright = load_u32(nvs, have_nvs, KEY_LED_BRIGHT, &s->led_brightness,
+                                          DEFAULT_LED_BRIGHTNESS, LED_BRIGHTNESS_MIN,
+                                          LED_BRIGHTNESS_MAX);
     const char *src_interval = load_u32(nvs, have_nvs, KEY_INTERVAL, &s->interval_s,
                                         MEASUREMENT_INTERVAL_S, INTERVAL_MIN_S,
                                         INTERVAL_MAX_S);
@@ -253,6 +266,9 @@ void app_settings_load(void)
              s->device_name, src_name, s->soil_temperature ? "on" : "off", src_soil_t,
              s->air ? "on" : "off", src_air, s->screen_climate ? "on" : "off", src_screen,
              s->screen_battery_percent ? "on" : "off", src_batt);
+    static const char *const led_modes[] = {"off", "warnings only", "every state"};
+    ESP_LOGI(TAG, "status LED %s (%s), brightness %" PRIu32 " (%s)",
+             led_modes[s->led_mode], src_led_mode, s->led_brightness, src_led_bright);
     ESP_LOGI(TAG, "every %" PRIu32 " s (%s), publish every %" PRIu32 " (%s) | battery %" PRIu32
                   " mAh (%s) | soil dry %" PRId32 " mV (%s), wet %" PRId32 " mV (%s)",
              s->interval_s, src_interval, s->publish_every, src_publish, s->battery_mah,
@@ -321,6 +337,8 @@ esp_err_t app_settings_save(const app_settings_t *settings)
     SAVE(nvs_set_u8(nvs, KEY_AIR, settings->air));
     SAVE(nvs_set_u8(nvs, KEY_SCREEN_CLIM, settings->screen_climate));
     SAVE(nvs_set_u8(nvs, KEY_SCREEN_BATT, settings->screen_battery_percent));
+    SAVE(nvs_set_u32(nvs, KEY_LED_MODE, settings->led_mode));
+    SAVE(nvs_set_u32(nvs, KEY_LED_BRIGHT, settings->led_brightness));
     SAVE(nvs_set_u32(nvs, KEY_INTERVAL, settings->interval_s));
     SAVE(nvs_set_u32(nvs, KEY_PUBLISH, settings->publish_every));
     SAVE(nvs_set_u32(nvs, KEY_BATTERY, settings->battery_mah));

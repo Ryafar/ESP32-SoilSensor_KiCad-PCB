@@ -496,10 +496,12 @@ Three properties of the board make this work without any extra part:
 | Measurements | Soil temperature, air (§6.3) | on, on | on/off |
 | Screen | Temperature and humidity row on the screen | on | on/off; off, or with both sensors off, the moisture number gets the full screen |
 | Screen | Battery level in % beside the icon | on | on/off; a linear voltage estimate, as rough as the icon |
+| Status LED | What it shows | every state | off / warnings only (low battery, fault) / every state; button feedback (K3 green, K2 window, setup blue) shows in every mode |
+| | Brightness | normal (16) | dim 4, normal 16, bright 64; stored as 1–255 |
 | Timing | Measurement interval | 5 min | 1–60 min |
 | | Publish every n-th measurement | 6 | 1–12 |
 | Hardware | Battery capacity | 500 mAh | 100–2000 mAh, charge current = 0.5 C, capped at 1000 mA; until a capacity is saved in setup, 100 mA whatever the default says (`CHARGE_CURRENT_UNCONFIRMED_MA`) |
-| Calibration | Soil dry and wet point | `config.h` | in mV, with a **measure now** button next to each that reads the probe live |
+| Calibration | Soil dry and wet point | `config.h` | in mV; above the fields the probe reading, live in V once a second, with **Use as dry** / **Use as wet** buttons that copy it into the field |
 | Maintenance | – | – | shows firmware version and MAC; **factory reset** clears NVS |
 
 Decisions behind the table:
@@ -517,9 +519,11 @@ Decisions behind the table:
   estimated runtime on the configured cell, because interval and publish
   divisor are the two settings that decide whether the cell lasts weeks or
   days (§3.5).
-* **"Measure now" makes calibration a setup task.** The probe goes in water,
-  the button is pressed, the value lands in the form. This replaces the
-  open question of how calibration gets into NVS.
+* **The live reading makes calibration a setup task.** The probe in the
+  air, "Use as dry"; in water to working depth (or held in a hand), "Use as
+  wet"; save. The page also shows what the reading would be in % with the
+  two fields as they stand. This replaces the open question of how
+  calibration gets into NVS.
 * **Passwords are never sent back to the page.** Their fields show "unchanged"
   and are kept unless something is typed.
 
@@ -619,7 +623,9 @@ Each step ends with something that can be tried on the board.
    configured board, K3, then K2 held through the blinking; setup starts with
    the current values on the page; let it time out and the old settings are
    still in force. Still open in this step: **captive portal, and the
-   extras** ("measure now", battery estimate, factory reset).
+   extras** (battery estimate, factory reset). The live probe reading for
+   calibration and the status LED setting are built, not yet verified on
+   hardware.
 
 Where the code goes: `main/app/app_settings.c` loads and saves the settings in
 NVS; `main/app/app_setup.c` handles the access

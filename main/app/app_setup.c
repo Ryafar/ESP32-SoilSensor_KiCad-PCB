@@ -21,6 +21,7 @@
 
 #include "app_display.h"
 #include "app_settings.h"
+#include "soil.h"
 
 static const char *TAG = "app_setup";
 
@@ -171,6 +172,7 @@ static const char *field_label(const char *field)
         {"interval_s", "Measurement interval: 1 to 60 minutes"},
         {"publish_every", "Publish every: 1 to 12 measurements"},
         {"battery_mah", "Battery capacity: 100 to 2000 mAh"},
+        {"led", "Status LED: a mode from the list, brightness 1-255"},
         {"soil_calibration", "Soil calibration: dry and wet 0-3300 mV, dry above wet"},
     };
     for (size_t i = 0; i < sizeof(labels) / sizeof(labels[0]); i++) {
@@ -195,8 +197,11 @@ static const char PAGE_HEAD[] =
     "color:#222;background:#f6f6f2}"
     "h1{font-size:1.4rem}h2{font-size:1rem;margin:1.4rem 0 .4rem;color:#4a6b2a}"
     "label{display:block;margin:.5rem 0 .15rem;font-size:.9rem}"
-    "input[type=text],input[type=password],input[type=number]{width:100%;box-sizing:border-box;"
-    "padding:.55rem;font-size:1rem;border:1px solid #bbb;border-radius:.4rem}"
+    "input[type=text],input[type=password],input[type=number],select{width:100%;"
+    "box-sizing:border-box;padding:.55rem;font-size:1rem;border:1px solid #bbb;"
+    "border-radius:.4rem;background:#fff}"
+    ".live{font-size:2rem;font-weight:600;margin:.4rem 0 .1rem}"
+    "button.b2{margin-top:.6rem;padding:.55rem;font-size:1rem;background:#7d8f5a}"
     ".pw{-webkit-text-security:disc}"
     ".row{display:flex;gap:.6rem}.row>div{flex:1}"
     ".check{display:flex;align-items:center;gap:.5rem;margin:.5rem 0}"
@@ -265,6 +270,52 @@ static esp_err_t send_checkbox(httpd_req_t *req, const char *label, const char *
                  name, name, checked ? " checked" : "", name, label);
 }
 
+typedef struct {
+    uint32_t value;
+    const char *label;
+} select_option_t;
+
+/* A value that is none of the options - set by an older page, or by hand -
+ * is offered as its own entry, so opening the page and saving it unchanged
+ * cannot quietly replace it with the first option. */
+static esp_err_t send_select(httpd_req_t *req, const char *label, const char *name,
+                             const select_option_t *options, size_t count, uint32_t current)
+{
+    sendf(req, "<label for=%s>%s</label><select id=%s name=%s>", name, label, name, name);
+    bool matched = false;
+    for (size_t i = 0; i < count; i++) {
+        const bool selected = options[i].value == current;
+        matched |= selected;
+        sendf(req, "<option value=%" PRIu32 "%s>%s</option>", options[i].value,
+              selected ? " selected" : "", options[i].label);
+    }
+    if (!matched) {
+        sendf(req, "<option value=%" PRIu32 " selected>Custom (%" PRIu32 ")</option>", current,
+              current);
+    }
+    return send(req, "</select>");
+}
+
+/* The live probe reading. Polls /soil once a second while the page is open;
+ * "Use as dry/wet" copies the last reading into the field, and the percentage
+ * shows what the reading would be with the two fields as they stand - the
+ * same linear, clamped mapping as soil_read(). Plain ES5 and fetch, nothing
+ * loaded from elsewhere (§8.3). */
+static const char CALIBRATION_SCRIPT[] =
+    "<script>"
+    "var mv=null;"
+    "function el(i){return document.getElementById(i)}"
+    "function pct(){var d=+el('soil_dry').value,w=+el('soil_wet').value;"
+    "el('sp').textContent=(mv!=null&&d>w)?Math.round(Math.min(100,Math.max(0,"
+    "(d-mv)*100/(d-w))))+' % with the values below':''}"
+    "function tick(){fetch('/soil',{cache:'no-store'}).then(function(r){return r.json()})"
+    ".then(function(j){mv=j.mv;el('sv').textContent=mv==null?'no reading':"
+    "(mv/1000).toFixed(3)+' V';pct()}).catch(function(){el('sv').textContent='offline'})"
+    ".then(function(){setTimeout(tick,1000)})}"
+    "function use(i){if(mv!=null){el(i).value=mv;pct()}}"
+    "el('soil_dry').oninput=pct;el('soil_wet').oninput=pct;tick();"
+    "</script>";
+
 /* The whole form, filled from `s`. `stored` is what is in NVS right now - it
  * decides whether a password field says "unchanged" or "not set", which is
  * about what is stored, not about what was just typed. */
@@ -314,6 +365,23 @@ static esp_err_t send_form(httpd_req_t *req, const app_settings_t *s,
     send_checkbox(req, "Show battery level in % on the screen", "screen_batt",
                   s->screen_battery_percent);
 
+    send(req, "<h2>Status LED</h2>");
+    static const select_option_t led_modes[] = {
+        {APP_LED_ALL, "Every state (boot, measuring, charging, warnings)"},
+        {APP_LED_WARNINGS, "Warnings only (low battery, fault)"},
+        {APP_LED_OFF, "Off"},
+    };
+    send_select(req, "Show", "led_mode", led_modes, sizeof(led_modes) / sizeof(led_modes[0]),
+                s->led_mode);
+    static const select_option_t led_levels[] = {
+        {4, "Dim"},
+        {16, "Normal"},
+        {64, "Bright"},
+    };
+    send_select(req, "Brightness", "led_bright", led_levels,
+                sizeof(led_levels) / sizeof(led_levels[0]), s->led_brightness);
+    send(req, "<small>The buttons always light it: green after K3, blue for setup.</small>");
+
     send(req, "<h2>Timing</h2>");
     send_number_input(req, "Measure every (minutes)", "interval_min",
                       (long)((s->interval_s + 59) / 60), 1, 60);
@@ -325,7 +393,13 @@ static esp_err_t send_form(httpd_req_t *req, const app_settings_t *s,
                       2000);
 
     send(req, "<h2>Soil calibration</h2>");
-    send(req, "<small>Probe output in mV: dry is the higher value.</small>");
+    send(req, "<div class=live id=sv>&hellip;</div><small id=sp></small>");
+    send(req, "<p><small>Live probe reading. Probe dry, in the air: <b>Use as dry</b>. "
+              "Probe in water up to the depth it will sit in the soil, or held in your "
+              "hand: <b>Use as wet</b>. Then save.</small></p>");
+    send(req, "<div class=row><div><button type=button class=b2 onclick=\"use('soil_dry')\">"
+              "Use as dry</button></div><div><button type=button class=b2 "
+              "onclick=\"use('soil_wet')\">Use as wet</button></div></div>");
     send(req, "<div class=row><div>");
     send_number_input(req, "Dry (mV)", "soil_dry", (long)s->soil_dry_mv, 0, 3300);
     send(req, "</div><div>");
@@ -333,6 +407,7 @@ static esp_err_t send_form(httpd_req_t *req, const app_settings_t *s,
     send(req, "</div></div>");
 
     send(req, "<button type=submit>Save and restart</button></form>");
+    send(req, CALIBRATION_SCRIPT);
 
     uint8_t mac[6] = {0};
     esp_read_mac(mac, ESP_MAC_WIFI_STA);
@@ -353,6 +428,24 @@ static esp_err_t handle_root(httpd_req_t *req)
 {
     ESP_LOGI(TAG, "page requested");
     return send_form(req, app_settings(), app_settings(), NULL);
+}
+
+/* The probe, read now, for the calibration section: {"mv":2157}, or
+ * {"mv":null} if the read failed. The driver was set up by app_run before
+ * setup started, and nothing else reads it while the session runs. Not
+ * logged - the page asks once a second. */
+static esp_err_t handle_soil(httpd_req_t *req)
+{
+    soil_reading_t reading = {0};
+    char json[24];
+    if (soil_read(&reading) == ESP_OK) {
+        snprintf(json, sizeof(json), "{\"mv\":%d}", reading.millivolts);
+    } else {
+        strlcpy(json, "{\"mv\":null}", sizeof(json));
+    }
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_sendstr(req, json);
 }
 
 /* Anything else - a phone's connectivity probe, /favicon.ico, a mistyped path -
@@ -474,6 +567,16 @@ static esp_err_t handle_save(httpd_req_t *req)
             bad = "battery_mah";
         } else {
             candidate.battery_mah = (uint32_t)number;
+        }
+    }
+    if (bad == NULL) {
+        long brightness = 0;
+        if (!get_long(body, "led_mode", &number) || number < 0 ||
+            !get_long(body, "led_bright", &brightness) || brightness < 0) {
+            bad = "led"; // the range itself is app_settings_invalid_field()'s
+        } else {
+            candidate.led_mode = (uint32_t)number;
+            candidate.led_brightness = (uint32_t)brightness;
         }
     }
     if (bad == NULL) {
@@ -610,9 +713,11 @@ static httpd_handle_t start_server(void)
     }
     const httpd_uri_t root = {.uri = "/", .method = HTTP_GET, .handler = handle_root};
     const httpd_uri_t save = {.uri = "/save", .method = HTTP_POST, .handler = handle_save};
+    const httpd_uri_t soil = {.uri = "/soil", .method = HTTP_GET, .handler = handle_soil};
     const httpd_uri_t other = {.uri = "/*", .method = HTTP_GET, .handler = handle_other};
     httpd_register_uri_handler(server, &root);
     httpd_register_uri_handler(server, &save);
+    httpd_register_uri_handler(server, &soil);
     httpd_register_uri_handler(server, &other);
     ESP_LOGI(TAG, "HTTP server listening on port %d", config.server_port);
     return server;

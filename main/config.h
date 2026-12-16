@@ -177,6 +177,13 @@
  * keeps the original layout with the larger moisture number. */
 #define DEFAULT_SCREEN_CLIMATE          1
 #define DEFAULT_SCREEN_BATTERY_PERCENT  1   // number beside the battery icon
+/* Status LED: 0 off, 1 warnings only (low battery, fault), 2 every state
+ * (app_led_mode_t). Every state is what this firmware always did; on a cell
+ * it costs a few mA for the second or so each wake is awake. Button feedback
+ * - K3 green, the K2 window, blue in setup - shows in every mode: someone
+ * pressing a button needs to see that it worked. */
+#define DEFAULT_LED_MODE                2
+#define DEFAULT_LED_BRIGHTNESS          16  // 1-255; the LED is bright, 16 is plenty
 
 /* --- Charger configuration ----------------------------------------------- */
 /* The 10 mA reset default must be overwritten, and the charger watchdog reverts

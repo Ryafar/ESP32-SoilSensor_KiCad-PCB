@@ -32,6 +32,14 @@
 #define APP_SETTINGS_MQTT_CRED_LEN 65
 #define APP_SETTINGS_NAME_LEN     33
 
+/* Which status colours the LED shows. Feedback to a button press is not a
+ * status and always shows. Stored as a number: the values are the format. */
+typedef enum {
+    APP_LED_OFF = 0,
+    APP_LED_WARNINGS = 1, // low battery and faults only
+    APP_LED_ALL = 2,      // also boot, measuring, charging
+} app_led_mode_t;
+
 typedef struct {
     /* Network. `offline` is the "Use without WiFi" choice (§8.5): it counts
      * as configured, and the radio never comes up. */
@@ -56,6 +64,10 @@ typedef struct {
     /* Screen. */
     bool screen_climate;   // climate row under the moisture bar
     bool screen_battery_percent; // number beside the battery icon
+
+    /* Status LED. */
+    uint32_t led_mode;       // app_led_mode_t
+    uint32_t led_brightness; // 1-255, scales every colour
 
     /* Timing. */
     uint32_t interval_s;     // between measurements

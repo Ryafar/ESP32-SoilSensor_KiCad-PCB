@@ -1,6 +1,6 @@
 /* The application: measure, log, report.
  *
- * The §2 sequence of docs/product-design.md: rails safe, charger configured,
+ * The Â§2 sequence of docs/product-design.md: rails safe, charger configured,
  * battery read, threshold branch, soil sampled, published, drawn, asleep.
  *
  * There is no long-running program. With APP_USE_DEEP_SLEEP the whole thing is
@@ -17,11 +17,13 @@
  * does not survive deep sleep (see the comment on the switch).
  *
  * What is not implemented yet, and is not pretended to be: SNTP and timestamps
- * (§5), reading the calibration and the settings from NVS (setup mode).
+ * (Â§5), reading the calibration and the settings from NVS (setup mode).
  */
 #include "app_run.h"
 
 #include <inttypes.h>
+#include <limits.h>
+#include <sys/param.h>
 #include <time.h>
 
 #include "driver/gpio.h"
@@ -71,6 +73,7 @@ static const char *TAG = "app";
  *   APP_ENABLE_DISPLAY   1  draw on the panel
  *   APP_USE_DEEP_SLEEP   1  sleep between measurements instead of looping
  *   APP_K3_FEEDBACK_LED  1  flash the LED green when K3 woke the board
+ *   APP_SOIL_TEST_MODE   0  stay awake, log the soil probe every 5 s, publish every minute
  *   APP_DEBUG_WAIT_FOR_MONITOR_MS  pause at boot so the serial monitor catches up
  *   APP_FAKE_BATTERY_MV  0  pretend the cell is at this voltage
  *   APP_FAKE_USB_ABSENT  0  pretend VIN is gone
@@ -78,7 +81,7 @@ static const char *TAG = "app";
  * The last two are the only ones that must be 0 in anything but a test.
  * --------------------------------------------------------------------------- */
 
-/* Ship mode on a flat cell (product design §3.2): at BATTERY_SHIP_MODE_MV with
+/* Ship mode on a flat cell (product design Â§3.2): at BATTERY_SHIP_MODE_MV with
  * no USB, the firmware tells the charger over I2C to open the BATFET, and the
  * cell is disconnected from the system before it can be discharged any
  * further. That is the whole reason the firmware watches the voltage at all -
@@ -98,7 +101,7 @@ static const char *TAG = "app";
  * otherwise prints an error every few seconds and buries the numbers.
  *
  * This is a switch about the device's own behaviour - not a per-sensor switch.
- * Which measurements happen is decided by the sequence in §2, from the cell
+ * Which measurements happen is decided by the sequence in Â§2, from the cell
  * voltage and USB; isolating a single sensor is what main/bringup/ is for. */
 #define APP_ENABLE_NETWORK 1
 
@@ -129,6 +132,20 @@ static const char *TAG = "app";
 #define APP_K3_FEEDBACK_LED 1
 #define APP_K3_FEEDBACK_MS  1000
 
+/* 1 = soil calibration on the bench: no sleep, whatever APP_USE_DEEP_SLEEP
+ * says, so the USB console stays connected. The probe is read and logged
+ * every SOIL_TEST_LOG_MS - fast enough to watch the voltage settle while it
+ * goes into water or soil - and every SOIL_TEST_PUBLISH_MS a full measurement
+ * is published as usual, followed by the minute's min/max/mean, which is the
+ * number to take into setup as the dry or wet point.
+ *
+ * The screen is not redrawn: a refresh blocks the loop for 12-21 s, a gap
+ * in exactly the readings this mode exists for. Network settings come from
+ * NVS, or secrets.h where NVS has none, as always. */
+#define APP_SOIL_TEST_MODE   0
+#define SOIL_TEST_LOG_MS     5000
+#define SOIL_TEST_PUBLISH_MS 60000
+
 /* Milliseconds to wait at the very start of every boot, before the first log
  * line. Deep sleep drops the USB-Serial-JTAG connection, and the host needs
  * roughly 1-1.5 s to re-enumerate the port and the monitor to reopen it -
@@ -139,7 +156,7 @@ static const char *TAG = "app";
 
 /* 1 = start setup mode on every boot that is not a deep-sleep wake, configured
  * or not. A bench shortcut: on a running device, K3 then K2 does the same
- * without a reflash (product design §8.1).
+ * without a reflash (product design Â§8.1).
  * After the session - saved or timed out - the device restarts once into its
  * normal cycle, so flashing with this at 1 does not trap it in setup. 0 for a
  * board that is meant to be left alone: an unconfigured board starts setup by
@@ -281,16 +298,35 @@ static esp_err_t init_adc(void)
     return adc_oneshot_new_unit(&init_config, &s_adc);
 }
 
+/* Every status colour goes through here, so the LED setting is applied in one
+ * place. A status the setting hides turns the LED off rather than leaving the
+ * previous colour on. Button feedback calls rgb_set() directly on purpose. */
+static void show_status(rgb_status_t status)
+{
+    bool shown = false;
+    switch (app_settings()->led_mode) {
+    case APP_LED_ALL:
+        shown = true;
+        break;
+    case APP_LED_WARNINGS:
+        shown = status == RGB_STATUS_BATTERY_LOW || status == RGB_STATUS_FAULT;
+        break;
+    default:
+        break;
+    }
+    rgb_set_status(shown ? status : RGB_STATUS_OFF);
+}
+
 static esp_err_t init_drivers(void)
 {
     const rgb_config_t rgb_cfg = {
         .gpio_num = PIN_RGB_DIN,
-        .brightness = 16,
+        .brightness = (uint8_t)app_settings()->led_brightness,
         .power_gpio = PIN_RGB_POWER,
         .power_active_low = RGB_POWER_ACTIVE_LOW,
     };
     ESP_RETURN_ON_ERROR(rgb_init(&rgb_cfg), TAG, "rgb init failed");
-    rgb_set_status(RGB_STATUS_BOOT);
+    show_status(RGB_STATUS_BOOT);
 
     ESP_RETURN_ON_ERROR(init_i2c(), TAG, "i2c bus failed");
 
@@ -379,7 +415,7 @@ static esp_err_t init_drivers(void)
 
 /* The charger's watchdog reverts every register to its defaults after 160 s
  * without an I2C transaction, so the charge current is rewritten every cycle
- * rather than once at boot (product design §3.3). Configuration here is
+ * rather than once at boot (product design Â§3.3). Configuration here is
  * stateless by design, not by oversight. */
 static void configure_charger(void)
 {
@@ -391,7 +427,7 @@ static void configure_charger(void)
 
 /* The temperature sensors, read as early in the wake as the bus allows.
  *
- * Measured on rev 0.2.0 (bring-up §8): with the board running, the AHT20 reads
+ * Measured on rev 0.2.0 (bring-up Â§8): with the board running, the AHT20 reads
  * ~3.7 degC above the room, and its humidity is correct for that warmer air -
  * i.e. too low for the room. The heat is the ESP32, the radio and the charger,
  * not the sensor, so the only firmware lever is when to read: after deep
@@ -424,7 +460,7 @@ static void read_climate(void)
 /* Wrapper so the switch appears once instead of at every call site. */
 static void update_display(const app_sample_t *sample, bool battery_low)
 {
-#if APP_ENABLE_DISPLAY
+#if APP_ENABLE_DISPLAY && !APP_SOIL_TEST_MODE
     app_display_update(sample, battery_low);
 #else
     (void)sample;
@@ -469,7 +505,7 @@ static cycle_decision_t decide(const battery_reading_t *battery, bool battery_va
     }
     if (battery->millivolts < BATTERY_SHIP_MODE_MV) {
         /* Never ship mode while USB is present: it opens the BATFET and would
-         * strand a device that is already being rescued (§3.2). */
+         * strand a device that is already being rescued (Â§3.2). */
         return battery->usb_present ? CYCLE_CHARGE_WAIT : CYCLE_LOW_BATTERY;
     }
     /* Between the two thresholds: coming up from empty means CHARGE WAIT, and
@@ -483,7 +519,7 @@ static void measure_once(void)
         .sequence = ++s_measurements,
         /* The RTC clock, which keeps running through deep sleep. Without SNTP
          * its epoch is the last cold boot, which is enough: what gets published
-         * is the age of the sample, not a wall-clock time (§5). */
+         * is the age of the sample, not a wall-clock time (Â§5). */
         .taken_at_s = (uint32_t)time(NULL),
         .soil_mv = -1,
         .soil_percent = -1,
@@ -496,7 +532,7 @@ static void measure_once(void)
         .air_rh_centi_pct = s_climate.air.humidity_centi_pct,
     };
 
-    rgb_set_status(RGB_STATUS_MEASURING);
+    show_status(RGB_STATUS_MEASURING);
     configure_charger();
 
     bq25186_charge_state_t charge_state = BQ25186_CHARGE_IDLE;
@@ -509,7 +545,7 @@ static void measure_once(void)
 
     /* Battery first: every other branch depends on the answer, and a
      * measurement taken on a collapsing rail is worse than no measurement
-     * (product design §2). */
+     * (product design Â§2). */
     battery_reading_t battery = {0};
     const esp_err_t battery_err = battery_read(&battery);
     bool battery_valid = battery_err == ESP_OK;
@@ -584,10 +620,10 @@ static void measure_once(void)
              sample.usb_present, bq25186_charge_state_name(charge_state));
 
     if (decision == CYCLE_LOW_BATTERY) {
-        rgb_set_status(RGB_STATUS_BATTERY_LOW);
+        show_status(RGB_STATUS_BATTERY_LOW);
 
         /* The screen goes up before ship mode, not after: ship mode opens the
-         * BATFET and there is no "after" (product design §2). Whatever is on
+         * BATFET and there is no "after" (product design Â§2). Whatever is on
          * the glass when the rail dies is what someone finds days later, so it
          * has to be the low-battery frame.
          *
@@ -655,7 +691,7 @@ static void measure_once(void)
 
     /* Last, and after the publish, because it is the only step that can be
      * skipped without losing data - and because it is by far the slowest
-     * (product design §2).
+     * (product design Â§2).
      *
      * Only on a reporting cycle, and app_display still redraws only when the
      * picture would differ. Both gates are needed: the change test alone lets
@@ -670,7 +706,7 @@ static void measure_once(void)
     /* The LED says what the board is doing between measurements. It costs real
      * current and comes off the budget once deep sleep lands - for bench work
      * it is the fastest way to see the state from across the room. */
-    rgb_set_status(sample.charging ? RGB_STATUS_CHARGING : RGB_STATUS_OFF);
+    show_status(sample.charging ? RGB_STATUS_CHARGING : RGB_STATUS_OFF);
 }
 
 static void start_network(void)
@@ -698,7 +734,7 @@ static void start_network(void)
 
 /* Reads the charger's latched flags - the one place in the application that
  * does, because STAT1[2:0] and FLAG0 clear on read and a second reader would
- * see zeros (hardware-info.md §4.4). Runs on every boot, so a flag latched
+ * see zeros (hardware-info.md Â§4.4). Runs on every boot, so a flag latched
  * while the board was awake for another reason is consumed by the next wake
  * rather than left to look like a fresh event forever.
  *
@@ -816,6 +852,52 @@ static void measure_task(void *arg)
 }
 #endif
 
+#if APP_SOIL_TEST_MODE
+static void soil_test_task(void *arg)
+{
+    int min_mv = INT_MAX;
+    int max_mv = INT_MIN;
+    int64_t sum_mv = 0;
+    int count = 0;
+    TickType_t wake = xTaskGetTickCount();
+    // Back-dated so the first pass publishes at once rather than after a minute.
+    TickType_t last_publish = wake - pdMS_TO_TICKS(SOIL_TEST_PUBLISH_MS);
+
+    while (1) {
+        soil_reading_t reading = {0};
+        const esp_err_t err = soil_read(&reading);
+        if (err == ESP_OK) {
+            ESP_LOGI(TAG, "soil test: %d mV (%d %%)", reading.millivolts, reading.percent);
+            min_mv = MIN(min_mv, reading.millivolts);
+            max_mv = MAX(max_mv, reading.millivolts);
+            sum_mv += reading.millivolts;
+            count++;
+        } else {
+            ESP_LOGW(TAG, "soil test: reading failed: %s", esp_err_to_name(err));
+        }
+
+        if (xTaskGetTickCount() - last_publish >= pdMS_TO_TICKS(SOIL_TEST_PUBLISH_MS)) {
+            last_publish = xTaskGetTickCount();
+            if (count > 0) {
+                ESP_LOGI(TAG, "soil test, last %d readings: min %d  max %d  mean %d mV "
+                              "(spread %d mV) | calibration dry %" PRId32 " wet %" PRId32 " mV",
+                         count, min_mv, max_mv, (int)(sum_mv / count), max_mv - min_mv,
+                         app_settings()->soil_dry_mv, app_settings()->soil_wet_mv);
+            }
+            min_mv = INT_MAX;
+            max_mv = INT_MIN;
+            sum_mv = 0;
+            count = 0;
+
+            read_climate();
+            s_force_report = true; // publish this one, whatever the divisor says
+            measure_once();
+        }
+        vTaskDelayUntil(&wake, pdMS_TO_TICKS(SOIL_TEST_LOG_MS));
+    }
+}
+#endif
+
 /* Set just before the restart that ends a setup session, read by the boot
  * after it. RTC_NOINIT rather than RTC_DATA: the bootloader reloads RTC data
  * on every reset that is not a deep-sleep wake, a software restart included,
@@ -825,7 +907,7 @@ static void measure_task(void *arg)
 #define SETUP_DONE_MAGIC 0x5e7a9d01u
 static RTC_NOINIT_ATTR uint32_t s_setup_done_magic;
 
-/* The way back into setup on a configured device (product design §8.1): K3
+/* The way back into setup on a configured device (product design Â§8.1): K3
  * wakes the board, then K2 held for SETUP_K2_HOLD_MS starts setup. K2 alone
  * cannot do it - GPIO9 cannot wake deep sleep, and held at power-on it is the
  * download-mode strap - so the window only exists after a K3 press, and a
@@ -889,7 +971,7 @@ static bool k2_requests_setup(void)
     return true;
 }
 
-/* Setup mode starts in three cases (product design §8.1):
+/* Setup mode starts in three cases (product design Â§8.1):
  *   - K3, then K2 held: on any device, configured or not;
  *   - a boot that is not a deep-sleep wake on a device that is not configured;
  *   - the same boot with APP_DEBUG_FORCE_SETUP.
@@ -1026,11 +1108,11 @@ void app_run(void)
     if (err != ESP_OK) {
         /* Deliberately not ESP_ERROR_CHECK: that aborts, abort means reboot,
          * and a reboot loop on a battery is a flat cell in a few days with
-         * nobody watching (firmware-architecture.md §5). Fault colour, and the
+         * nobody watching (firmware-architecture.md Â§5). Fault colour, and the
          * log says what failed. */
         ESP_LOGE(TAG, "driver bring-up failed: %s - not measuring",
                  esp_err_to_name(err));
-        rgb_set_status(RGB_STATUS_FAULT);
+        show_status(RGB_STATUS_FAULT);
 #if APP_USE_DEEP_SLEEP
         /* Sleep anyway. Sitting here awake with a fault would drain the cell
          * faster than trying again in five minutes, and the next cycle is a
@@ -1079,6 +1161,16 @@ void app_run(void)
         s_wake_reason = s_force_report ? "timer, K3 latched - the /INT pulse did not wake"
                                        : "timer";
     }
+
+#if APP_SOIL_TEST_MODE
+    ESP_LOGW(TAG, "APP_SOIL_TEST_MODE is 1 - no sleep, soil every %d s, publish every %d s, "
+                  "screen not redrawn",
+             SOIL_TEST_LOG_MS / 1000, SOIL_TEST_PUBLISH_MS / 1000);
+    start_network();
+    xTaskCreate(soil_test_task, "soil_test", MEASURE_TASK_STACK, NULL, MEASURE_TASK_PRIO,
+                NULL);
+    return;
+#endif
 
 #if APP_USE_DEEP_SLEEP
     /* /INT also pulses for charger events - USB plugged or pulled, a fault.
