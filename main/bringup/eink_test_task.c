@@ -10,10 +10,10 @@
 
 static const char *TAG = "eink_test";
 
-/* Long enough to look at the panel and compare it against the log line. The
- * four-colour panel earns a longer look: its refresh alone is ~21 s, so a short
- * hold makes the whole run feel like it is racing past. */
+/* Long enough to look at the panel and compare it against the log line. */
 #if EINK_PANEL_JD79660_COLOR
+#define SCREEN_HOLD_MS 8000
+#elif EINK_PANEL_SSD1680_BWR
 #define SCREEN_HOLD_MS 8000
 #else
 #define SCREEN_HOLD_MS 4000
@@ -42,12 +42,20 @@ static const struct {
      "corner the square sits in tells you the orientation; a missing frame edge "
      "means the window is offset",
      EINK_PATTERN_QUADRANT},
-    {"25 px checkerboard, 8x8 squares, flush with all four edges. Diagonal "
+#if EINK_PANEL_SSD1680_BWR
+    {"8 px checkerboard, flush with all four edges. Diagonal "
+#else
+    {"25 px checkerboard, flush with all four edges. Diagonal "
+#endif
      "stripes instead of squares means the row stride is wrong",
      EINK_PATTERN_CHECKER},
 #if EINK_PANEL_JD79660_COLOR
     {"four horizontal bands, top to bottom: white, black, yellow, red. This is "
      "the only step that exercises the colour planes at all",
+     EINK_PATTERN_COLORS},
+#elif EINK_PANEL_SSD1680_BWR
+    {"three horizontal bands, top to bottom: white, black, red. This exercises "
+     "both image planes",
      EINK_PATTERN_COLORS},
 #endif
 };
@@ -86,6 +94,9 @@ void eink_test_task(void *arg)
     ESP_LOGI(TAG, "four-colour panel: every refresh is a full one (~21 s) - "
                   "the controller has no partial mode. Five patterns, so budget "
                   "about two and a half minutes");
+#elif EINK_PANEL_SSD1680_BWR
+    ESP_LOGI(TAG, "three-colour panel: every refresh is full; the controller has "
+                  "no partial mode");
 #else
     ESP_LOGI(TAG, "black/white panel: ~2.5 s full refresh, ~0.5 s partial");
 #endif

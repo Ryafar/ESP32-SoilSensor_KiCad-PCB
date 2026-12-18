@@ -397,9 +397,10 @@ Inside, the display splits into files rather than into a monolith:
 |---|---|---|
 | `eink.c` | Lifecycle, refresh policy, patterns | `include/eink.h` — **public** |
 | `eink_canvas.c` | Drawing primitives and the pixel packing | `include/eink_canvas.h` — **public** |
-| `epd_bus.c` | SPI, D/C, RST, BUSY and the rail. The half both controllers share | `priv_include/` |
+| `epd_bus.c` | SPI, D/C, RST, BUSY and the rail. Shared by all panel controllers | `priv_include/` |
 | `ssd1681.c` | Black/white controller. Packed 1 bpp, full and partial refresh | `priv_include/` |
 | `jd79660.c` | Four-colour controller. Packed 2 bpp, one refresh mode | `priv_include/` |
+| `ssd1680.c` | 2.9" black/white/red controller. 296x128, two 1 bpp planes, full refresh | `priv_include/` |
 
 The controller files are named after their chips for the same reason the charger
 driver is `bq25186` rather than `charger`: the name says which datasheet the
@@ -414,17 +415,20 @@ fixed two real things: `PRIV_INCLUDE_DIRS` makes `eink.h` the only reachable
 header, so `main` can no longer bypass the component and drive the controller
 directly, and the unused controller stopped being compiled at all (see below).
 
-Which controller is compiled in is a **build-time** choice — the two `#define`s
-in `components/eink/include/eink_panel.h` — because it sets the framebuffer
-depth: 1 bpp for the black/white panel, 2 bpp for the four-colour one. It sits
+Which controller is selected is a **build-time** choice — exactly one of the
+three `#define`s in `components/eink/include/eink_panel.h` — because it sets the
+canvas dimensions and pixel format: 1 bpp for black/white, 2 bpp for the
+four-colour panel, or two 1 bpp planes for the 296x128 black/white/red panel.
+It sits
 in the component rather than in `main/config.h` because `components/` may not
 include that file, and a build-time constant cannot travel through an init
-struct the way a pin number does. A `#error` catches setting both or neither. Making it a runtime choice
-would mean carrying both, and the drawing code would have to branch per pixel.
+struct the way a pin number does. A `#error` catches setting zero or multiple
+panels. Making it a runtime choice would mean carrying all drivers, and the
+drawing code would have to branch per pixel.
 As it stands the drawing code is written once against a colour enum, and the
 packing is the only thing that differs.
 
-Both controller files are listed in `SRCS` and each one's body sits behind the
+All controller files are listed in `SRCS` and each one's body sits behind the
 `#if`, so only the fitted panel's driver produces code. CMake cannot read that
 header, which is why the selection is done by the preprocessor rather than in
 `CMakeLists.txt`.
@@ -563,7 +567,7 @@ and so that unresolved hardware questions block as little as possible.
 | 3 | `bq25186/` | ✅ done — I²C bring-up. First real check that the bus works: a known register against the datasheet reset value |
 | 4 | `battery/` | ✅ done — the divider ratio is still nominal, which affects the absolute voltage and not the code |
 | 5 | `soil/` | ✅ done — the wet calibration point is still a placeholder |
-| 6 | `eink/` | ✅ done — panel driver, both controllers, bring-up task |
+| 6 | `eink/` | ✅ done — panel driver, three controllers, bring-up task |
 | 7 | App stage 1: measure + report | ✅ done — `main/app/`: the §2 sequence without sleep, on a one-minute timer, publishing to MQTT every cycle |
 | 8 | `/CE` control + the screen in the app | ✅ done — since rev 0.2.0 `/CE` has a pull-down and the firmware leaves it alone (charging follows VIN by itself); the panel is redrawn when the picture would differ |
 | 9 | Deep sleep | ✅ done — measure once per boot, radio up only on a publish cycle, no pin held across sleep, LED unpowered (Q3) and RMT released before it, RTC memory for what has to survive. **The sleep current still has to be measured** |

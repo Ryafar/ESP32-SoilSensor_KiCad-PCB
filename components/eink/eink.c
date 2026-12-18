@@ -10,6 +10,8 @@
 
 #if EINK_PANEL_JD79660_COLOR
 #include "jd79660.h"
+#elif EINK_PANEL_SSD1680_BWR
+#include "ssd1680.h"
 #else
 #include "ssd1681.h"
 #endif
@@ -27,9 +29,14 @@ esp_err_t eink_refresh(bool force_full)
     const uint8_t *frame = eink_canvas_frame();
     ESP_RETURN_ON_FALSE(frame != NULL, ESP_ERR_INVALID_STATE, TAG, "no framebuffer");
 
-#if EINK_PANEL_JD79660_COLOR
-    /* The four-colour panel has one refresh mode, so the distinction the
-     * caller is drawing does not exist here. */
+#if EINK_PANEL_SSD1680_BWR
+    const uint8_t *red_frame = eink_canvas_red_frame();
+    ESP_RETURN_ON_FALSE(red_frame != NULL, ESP_ERR_INVALID_STATE, TAG, "no red framebuffer");
+    (void)force_full;
+    return ssd1680_refresh(frame, red_frame);
+#elif EINK_PANEL_JD79660_COLOR
+    /* Both colour panels have one refresh mode, so the distinction the caller
+     * is drawing does not exist here. */
     (void)force_full;
     return jd79660_refresh(frame);
 #else
@@ -66,7 +73,7 @@ esp_err_t eink_init(const eink_config_t *config)
 #if EINK_PANEL_JD79660_COLOR
         .busy_active_level = 0, // JD79660 holds BUSY low while it works
 #else
-        .busy_active_level = 1, // SSD1681 holds BUSY high while it works
+        .busy_active_level = 1, // SSD1681 and SSD1680 hold BUSY high while working
 #endif
     };
 
@@ -82,6 +89,8 @@ esp_err_t eink_init(const eink_config_t *config)
 
 #if EINK_PANEL_JD79660_COLOR
     const esp_err_t panel_err = jd79660_init(s_bus);
+#elif EINK_PANEL_SSD1680_BWR
+    const esp_err_t panel_err = ssd1680_init(s_bus);
 #else
     const esp_err_t panel_err = ssd1681_init(s_bus);
 #endif
@@ -106,9 +115,12 @@ esp_err_t eink_init(const eink_config_t *config)
     return ESP_OK;
 }
 
-/* Big enough to count across the glass at arm's length, and a divisor of 200 so
- * the pattern ends flush with the edge instead of on a partial square. */
+/* Chosen to divide both dimensions so the checker reaches every edge cleanly. */
+#if EINK_PANEL_SSD1680_BWR
+#define PATTERN_CHECKER_PX 8
+#else
 #define PATTERN_CHECKER_PX 25
+#endif
 
 static void draw_pattern(eink_pattern_t pattern)
 {
@@ -119,7 +131,7 @@ static void draw_pattern(eink_pattern_t pattern)
 
     case EINK_PATTERN_QUADRANT:
         /* The square says which way round the panel is mounted; the frame says
-         * whether the whole 200x200 window is addressed and nothing is shifted
+         * whether the whole panel window is addressed and nothing is shifted
          * off an edge. Two questions, one refresh. */
         eink_canvas_clear(EINK_WHITE);
         eink_canvas_fill_rect(0, 0, EINK_CANVAS_WIDTH / 2, EINK_CANVAS_HEIGHT / 2, EINK_BLACK);
@@ -139,10 +151,13 @@ static void draw_pattern(eink_pattern_t pattern)
         break;
 
     case EINK_PATTERN_COLORS: {
-        /* Only the four-colour panel can print this. On the black/white one
-         * every band except the first lands as black, which is correct but
-         * says nothing - hence the test only asks for it on the colour panel. */
+#if EINK_PANEL_JD79660_COLOR
         const eink_color_t bands[] = {EINK_WHITE, EINK_BLACK, EINK_YELLOW, EINK_RED};
+#elif EINK_PANEL_SSD1680_BWR
+        const eink_color_t bands[] = {EINK_WHITE, EINK_BLACK, EINK_RED};
+#else
+        const eink_color_t bands[] = {EINK_WHITE, EINK_BLACK};
+#endif
         const int count = (int)(sizeof(bands) / sizeof(bands[0]));
         const int height = EINK_CANVAS_HEIGHT / count;
         for (int i = 0; i < count; i++) {
@@ -180,6 +195,8 @@ esp_err_t eink_power_off(void)
      * result is logged rather than returned. */
 #if EINK_PANEL_JD79660_COLOR
     const esp_err_t sleep_err = jd79660_sleep();
+#elif EINK_PANEL_SSD1680_BWR
+    const esp_err_t sleep_err = ssd1680_sleep();
 #else
     const esp_err_t sleep_err = ssd1681_sleep();
 #endif

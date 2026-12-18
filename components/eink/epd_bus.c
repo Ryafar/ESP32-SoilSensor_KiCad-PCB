@@ -11,7 +11,8 @@
 
 static const char *TAG = "epd_bus";
 
-/* Frames are 5 kB (1 bpp) or 10 kB (2 bpp) and get sent in pieces this size.
+/* Frame planes range from 4,736 bytes (SSD1680) to 10 kB (JD79660) and are
+ * sent in pieces this size.
  * The bounce buffer exists so callers may pass a framebuffer from any heap:
  * spi_device_polling_transmit() rejects buffers that are not DMA-capable once
  * DMA is enabled, and a driver that fails depending on where its caller
@@ -94,7 +95,7 @@ static esp_err_t install_spi(struct epd_bus *bus)
 
     const spi_device_interface_config_t device_config = {
         .clock_speed_hz = bus->config.clock_hz,
-        .mode = 0, // both controllers sample on the rising edge, clock idles low
+        .mode = 0, // all controllers sample on the rising edge, clock idles low
         .spics_io_num = -1, // CS is driven by hand, see epd_bus.h
         .queue_size = 1,
     };

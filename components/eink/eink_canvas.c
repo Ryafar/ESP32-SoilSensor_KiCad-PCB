@@ -36,16 +36,35 @@ static const uint8_t k_digit_segments[10] = {
 #define UNKNOWN_DIGITS 2
 
 static uint8_t *s_frame;
+#if EINK_PANEL_SSD1680_BWR
+static uint8_t *s_red_frame;
+#endif
 
 static inline bool in_bounds(int x, int y)
 {
     return x >= 0 && x < EINK_CANVAS_WIDTH && y >= 0 && y < EINK_CANVAS_HEIGHT;
 }
 
-/* The one place the two pixel formats differ. */
+/* The one place the selected panel formats differ. */
 static inline void write_pixel(int x, int y, eink_color_t color)
 {
-#if EINK_CANVAS_BITS_PER_PIXEL == 1
+#if EINK_PANEL_SSD1680_BWR
+    const int index = y * EINK_CANVAS_ROW_BYTES + (x >> 3);
+    const uint8_t mask = (uint8_t)(0x80u >> (x & 7));
+    const bool red = color == EINK_RED || color == EINK_YELLOW;
+    const bool white = color == EINK_WHITE;
+
+    if (white) {
+        s_frame[index] |= mask;
+    } else {
+        s_frame[index] &= (uint8_t)~mask;
+    }
+    if (red) {
+        s_red_frame[index] |= mask;
+    } else {
+        s_red_frame[index] &= (uint8_t)~mask;
+    }
+#elif EINK_CANVAS_BITS_PER_PIXEL == 1
     /* A set bit is a white pixel on the SSD1681, so every colour that is not
      * white becomes black - an accent the panel cannot print is still meant to
      * be visible. */
@@ -64,6 +83,7 @@ static inline void write_pixel(int x, int y, eink_color_t color)
 #endif
 }
 
+#if !EINK_PANEL_SSD1680_BWR
 /* A byte of identical pixels, for clearing. */
 static inline uint8_t solid_byte(eink_color_t color)
 {
@@ -73,15 +93,19 @@ static inline uint8_t solid_byte(eink_color_t color)
     return (uint8_t)((color & 0x03u) * 0x55u);
 #endif
 }
+#endif
 
 esp_err_t eink_canvas_init(void)
 {
     ESP_RETURN_ON_FALSE(s_frame == NULL, ESP_ERR_INVALID_STATE, TAG, "already initialized");
 
-    s_frame = heap_caps_malloc(EINK_CANVAS_BYTES, MALLOC_CAP_8BIT);
+    s_frame = heap_caps_malloc(EINK_CANVAS_TOTAL_BYTES, MALLOC_CAP_8BIT);
     ESP_RETURN_ON_FALSE(s_frame != NULL, ESP_ERR_NO_MEM, TAG, "no memory for a %d byte frame",
-                        EINK_CANVAS_BYTES);
+                        EINK_CANVAS_TOTAL_BYTES);
 
+#if EINK_PANEL_SSD1680_BWR
+    s_red_frame = s_frame + EINK_CANVAS_BYTES;
+#endif
     eink_canvas_clear(EINK_WHITE);
     return ESP_OK;
 }
@@ -90,6 +114,9 @@ void eink_canvas_deinit(void)
 {
     free(s_frame);
     s_frame = NULL;
+#if EINK_PANEL_SSD1680_BWR
+    s_red_frame = NULL;
+#endif
 }
 
 const uint8_t *eink_canvas_frame(void)
@@ -97,12 +124,27 @@ const uint8_t *eink_canvas_frame(void)
     return s_frame;
 }
 
+const uint8_t *eink_canvas_red_frame(void)
+{
+#if EINK_PANEL_SSD1680_BWR
+    return s_red_frame;
+#else
+    return NULL;
+#endif
+}
+
 void eink_canvas_clear(eink_color_t color)
 {
     if (s_frame == NULL) {
         return;
     }
+#if EINK_PANEL_SSD1680_BWR
+    const bool red = color == EINK_RED || color == EINK_YELLOW;
+    memset(s_frame, color == EINK_WHITE ? 0xFF : 0x00, EINK_CANVAS_BYTES);
+    memset(s_red_frame, red ? 0xFF : 0x00, EINK_CANVAS_BYTES);
+#else
     memset(s_frame, solid_byte(color), EINK_CANVAS_BYTES);
+#endif
 }
 
 void eink_canvas_pixel(int x, int y, eink_color_t color)

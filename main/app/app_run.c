@@ -3,7 +3,7 @@
  * The §2 sequence of docs/product-design.md: rails safe, charger configured,
  * battery read, threshold branch, soil sampled, published, drawn, asleep.
  *
- * There is no long-running program. With APP_USE_DEEP_SLEEP the whole thing is
+ * There is no long-running program. With the deep sleep setting on the whole thing is
  * app_main -> measure once -> deep sleep, and the next wake is a fresh boot with
  * RAM cleared. What has to survive a cycle lives in RTC memory and is marked
  * RTC_DATA_ATTR: the measurement counter here, the last drawn screen in
@@ -11,7 +11,7 @@
  * from scratch every five minutes, which is a feature - there is no state to
  * get subtly wrong over a week of uptime.
  *
- * APP_USE_DEEP_SLEEP 0 keeps the same sequence in a task on a vTaskDelay
+ * With deep sleep switched off in setup the same sequence is kept in a task on a vTaskDelay
  * instead. The measurement path is identical; only what happens at the end
  * differs. That is the bench mode, and it exists because a USB serial console
  * does not survive deep sleep (see the comment on the switch).
@@ -69,7 +69,6 @@ static const char *TAG = "app";
  *   APP_ALLOW_SHIP_MODE  1  disconnect the cell for real at the threshold
  *   APP_ENABLE_NETWORK   1  bring the radio up and publish
  *   APP_ENABLE_DISPLAY   1  draw on the panel
- *   APP_USE_DEEP_SLEEP   1  sleep between measurements instead of looping
  *   APP_K3_FEEDBACK_LED  1  flash the LED green when K3 woke the board
  *   APP_DEBUG_WAIT_FOR_MONITOR_MS  pause at boot so the serial monitor catches up
  *   APP_FAKE_BATTERY_MV  0  pretend the cell is at this voltage
@@ -103,22 +102,23 @@ static const char *TAG = "app";
 #define APP_ENABLE_NETWORK 1
 
 /* 0 leaves the e-paper panel alone. A refresh blocks the measure task for
- * 2.5 s on the black/white panel and around 21 s on the four-colour one, which
- * is a long time to wait when the thing being debugged is a sensor reading.
+ * 2.5 s on the black/white panel and around 21 s on the 1.54" four-colour one.
+ * The 2.9" black/white/red panel also does a full refresh, which is a long
+ * time to wait when the thing being debugged is a sensor reading.
  *
  * Which panel is fitted is a separate, build-time choice and lives in
  * components/eink/include/eink_panel.h. */
 #define APP_ENABLE_DISPLAY 1
 
-/* 1 = the real thing: measure once, then deep sleep for
- * the measurement interval. 0 = the same sequence in a task with a vTaskDelay,
- * which is what a bench session wants.
+/* Deep sleep is a setting (app_settings()->deep_sleep, on the setup page):
+ * on = measure once, then deep sleep for the measurement interval; off = the
+ * same sequence in a task with a vTaskDelay, which is what a bench session
+ * wants.
  *
  * The reason to keep the loop at all: deep sleep powers down the USB-Serial-JTAG
  * peripheral, so the board disappears from USB on every cycle and the serial
  * monitor has to reconnect - with a 60 s interval that makes the log nearly
  * unreadable. When sleeping, watch MQTT rather than the console. */
-#define APP_USE_DEEP_SLEEP 1
 
 /* 1 = the LED lights green for APP_K3_FEEDBACK_MS right after a K3 press was
  * recognised, before anything else happens. A debugging aid: the serial
@@ -741,7 +741,6 @@ static bool read_charger_events(void)
     return button;
 }
 
-#if APP_USE_DEEP_SLEEP
 /* Everything that has to be true before the chip stops running. Never returns.
  *
  * keep_schedule: sleep only until the measurement that was already due, rather
@@ -803,7 +802,7 @@ static void enter_deep_sleep(bool keep_schedule)
              s_k3_presses);
     esp_deep_sleep_start();
 }
-#else
+
 static void measure_task(void *arg)
 {
     while (1) {
@@ -814,7 +813,6 @@ static void measure_task(void *arg)
         vTaskDelay(pdMS_TO_TICKS(app_settings()->interval_s * 1000));
     }
 }
-#endif
 
 /* Set just before the restart that ends a setup session, read by the boot
  * after it. RTC_NOINIT rather than RTC_DATA: the bootloader reloads RTC data
@@ -958,12 +956,12 @@ void app_run(void)
         ESP_LOGE(TAG, "driver bring-up failed: %s - not measuring",
                  esp_err_to_name(err));
         rgb_set_status(RGB_STATUS_FAULT);
-#if APP_USE_DEEP_SLEEP
-        /* Sleep anyway. Sitting here awake with a fault would drain the cell
-         * faster than trying again in five minutes, and the next cycle is a
-         * fresh boot - which is the cheapest recovery attempt available. */
-        enter_deep_sleep(false);
-#endif
+        if (app_settings()->deep_sleep) {
+            /* Sleep anyway. Sitting here awake with a fault would drain the cell
+             * faster than trying again in five minutes, and the next cycle is a
+             * fresh boot - which is the cheapest recovery attempt available. */
+            enter_deep_sleep(false);
+        }
         return;
     }
 
@@ -1007,7 +1005,7 @@ void app_run(void)
                                        : "timer";
     }
 
-#if APP_USE_DEEP_SLEEP
+    if (app_settings()->deep_sleep) {
     /* /INT also pulses for charger events - USB plugged or pulled, a fault.
      * Those are logged above and are not worth a measurement: back to sleep
      * until the one that was already due. */
@@ -1037,12 +1035,12 @@ void app_run(void)
 #endif
 
     enter_deep_sleep(false);
-#else
+    }
+
     start_network();
     xTaskCreate(measure_task, "measure", MEASURE_TASK_STACK, NULL, MEASURE_TASK_PRIO,
                 NULL);
 
     /* Returns; FreeRTOS deletes the main task and the measure task keeps
      * running. */
-#endif
 }

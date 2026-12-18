@@ -2,7 +2,8 @@
  *
  * The layout itself lives in the eink component - this file holds only the
  * policy, which is app business: a refresh costs 2.5 s on the black/white panel
- * and about 21 s on the four-colour one, with the rail up the whole time, so
+ * and about 21 s on the 1.54" four-colour panel. The 2.9" black/white/red panel
+ * also requires a full refresh. The rail is up the whole time, so
  * "every measurement" is the wrong rule and "only when the picture would
  * actually differ" is the right one.
  *
@@ -30,7 +31,7 @@
 void app_display_update(const app_sample_t *sample, bool battery_low);
 
 /* Draws a setup screen - `qr_text` as a QR code: the access point's
- * credentials, then the page's URL - with the full
- * waveform, whatever is on the glass. Blocks for a refresh: about 21 s on the
- * four-colour panel. The next app_display_update() redraws unconditionally. */
+ * credentials, then the page's URL - with the full waveform, whatever is on
+ * the glass. Blocks for a full refresh. The next app_display_update() redraws
+ * unconditionally. */
 esp_err_t app_display_show_setup(const char *qr_text);

@@ -72,7 +72,7 @@ static const char *TAG = "bringup";
  * would skew the air temperature. */
 #define RUN_RGB_TEST     0
 #define RUN_CHARGER_TEST 0
-#define RUN_EINK_TEST    0  // four-colour panel, BUSY now on GPIO17
+#define RUN_EINK_TEST    0  // selected EINK_PANEL_* in eink_panel.h, BUSY on GPIO17
 #define RUN_SOIL_TEST    0
 #define RUN_AHT20_TEST   1
 #define RUN_TMP112_TEST  1

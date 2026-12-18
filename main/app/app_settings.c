@@ -28,6 +28,7 @@ static const char *TAG = "app_settings";
 #define KEY_AIR          "sens_air"
 #define KEY_INTERVAL     "interval_s"
 #define KEY_PUBLISH      "publish_n"
+#define KEY_DEEP_SLEEP   "deep_sleep"
 #define KEY_BATTERY      "battery_mah"
 #define KEY_SOIL_DRY     "soil_dry_mv"
 #define KEY_SOIL_WET     "soil_wet_mv"
@@ -204,6 +205,7 @@ void app_settings_load(void)
     const char *src_publish = load_u32(nvs, have_nvs, KEY_PUBLISH, &s->publish_every,
                                        PUBLISH_EVERY_N_MEASUREMENTS, PUBLISH_MIN,
                                        PUBLISH_MAX);
+    const char *src_sleep = load_bool(nvs, have_nvs, KEY_DEEP_SLEEP, &s->deep_sleep, true);
     const char *src_battery = load_u32(nvs, have_nvs, KEY_BATTERY, &s->battery_mah,
                                        BATTERY_CAPACITY_MAH, BATTERY_MIN_MAH,
                                        BATTERY_MAX_MAH);
@@ -244,9 +246,11 @@ void app_settings_load(void)
     ESP_LOGI(TAG, "name \"%s\" (%s) | soil temperature %s (%s), air %s (%s)",
              s->device_name, src_name, s->soil_temperature ? "on" : "off", src_soil_t,
              s->air ? "on" : "off", src_air);
-    ESP_LOGI(TAG, "every %" PRIu32 " s (%s), publish every %" PRIu32 " (%s) | battery %" PRIu32
+    ESP_LOGI(TAG, "every %" PRIu32 " s (%s), publish every %" PRIu32 " (%s), deep sleep %s (%s) "
+                  "| battery %" PRIu32
                   " mAh (%s) | soil dry %" PRId32 " mV (%s), wet %" PRId32 " mV (%s)",
-             s->interval_s, src_interval, s->publish_every, src_publish, s->battery_mah,
+             s->interval_s, src_interval, s->publish_every, src_publish,
+             s->deep_sleep ? "on" : "off", src_sleep, s->battery_mah,
              src_battery, s->soil_dry_mv, src_dry, s->soil_wet_mv, src_wet);
     if (!app_settings_is_configured()) {
         ESP_LOGW(TAG, "not configured: no WiFi network and no offline choice - "
@@ -309,6 +313,7 @@ esp_err_t app_settings_save(const app_settings_t *settings)
     SAVE(nvs_set_u8(nvs, KEY_AIR, settings->air));
     SAVE(nvs_set_u32(nvs, KEY_INTERVAL, settings->interval_s));
     SAVE(nvs_set_u32(nvs, KEY_PUBLISH, settings->publish_every));
+    SAVE(nvs_set_u8(nvs, KEY_DEEP_SLEEP, settings->deep_sleep));
     SAVE(nvs_set_u32(nvs, KEY_BATTERY, settings->battery_mah));
     SAVE(nvs_set_i32(nvs, KEY_SOIL_DRY, settings->soil_dry_mv));
     SAVE(nvs_set_i32(nvs, KEY_SOIL_WET, settings->soil_wet_mv));

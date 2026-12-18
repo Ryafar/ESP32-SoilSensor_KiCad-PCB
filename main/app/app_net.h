@@ -9,7 +9,7 @@
  *
  * With deep sleep the radio comes up once per publish cycle and goes down
  * again: app_net_start(), app_net_publish(), app_net_stop(), sleep. In the
- * bench loop (APP_USE_DEEP_SLEEP 0) it is started once and left up, which is
+ * bench loop (deep sleep off in setup) it is started once and left up, which is
  * the same three calls with the stop at the end never happening.
  */
 #pragma once
