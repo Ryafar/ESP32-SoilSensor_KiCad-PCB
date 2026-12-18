@@ -27,7 +27,9 @@
  * The controller files are named after their chips for the same reason a
  * charger driver is called bq25186 rather than "charger": the name says which
  * datasheet the register writes came from. eink.c itself contains no controller
- * registers at all.
+ * registers at all: it reaches the selected controller only through the
+ * eink_driver_t table in priv_include/eink_driver.h, which each controller
+ * file fills in.
  *
  * Panels are selected by a #define in eink_panel.h:
  *
@@ -36,7 +38,9 @@
  *   SSD1681   WeAct Studio 1.54" black/white, panel GDEH0154D67. 200x200,
  *             ~2.5 s full refresh, ~0.5 s partial.
  *   SSD1680   WeAct Studio 2.9" black/white/red, panel YRD0290RWS800F6HP.
- *             296x128 landscape, two 1 bpp planes, full refresh only.
+ *             296x128 landscape, two 1 bpp planes. ~15 s full three-colour
+ *             refresh; black/white-only partial refresh while red is
+ *             unchanged.
  *
  * The choice is build-time because it sets the canvas dimensions and pixel
  * format. Nothing outside this component has to know which one is fitted - a
@@ -86,8 +90,16 @@ esp_err_t eink_init(const eink_config_t *config);
  * every CONFIG_EINK_FULL_REFRESH_INTERVAL frames so ghosting cannot pile up.
  * `force_full` demands the full waveform - slower and it flashes, but it is the
  * only thing that clears ghosting, so it is what the first frame after a cold
- * start should use. On either colour panel every refresh is full and the flag
- * makes no difference. */
+ * start should use.
+ *
+ * The full refresh also happens when the driver cannot do a partial one
+ * correctly:
+ *   - the 1.54" black/white panel: after every eink_init(), because its old
+ *     image lives in controller RAM and dies with the rail.
+ *   - the 2.9" three-colour panel: whenever the red plane differs from the
+ *     glass, because its partial waveform is black/white only. It remembers
+ *     the glass in RTC memory, so partial refreshes do work across deep sleep.
+ *   - the four-colour panel: always, it has no partial mode. */
 esp_err_t eink_refresh(bool force_full);
 
 /* Bring-up patterns. Each answers one question, in the order you want them

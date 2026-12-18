@@ -400,12 +400,20 @@ Inside, the display splits into files rather than into a monolith:
 | `epd_bus.c` | SPI, D/C, RST, BUSY and the rail. Shared by all panel controllers | `priv_include/` |
 | `ssd1681.c` | Black/white controller. Packed 1 bpp, full and partial refresh | `priv_include/` |
 | `jd79660.c` | Four-colour controller. Packed 2 bpp, one refresh mode | `priv_include/` |
-| `ssd1680.c` | 2.9" black/white/red controller. 296x128, two 1 bpp planes, full refresh | `priv_include/` |
+| `ssd1680.c` | 2.9" black/white/red controller. 296x128, two 1 bpp planes, full three-colour refresh plus black/white partial refresh from a driver-written LUT | `priv_include/` |
+| — | `eink_driver_t`: the ops table each controller fills in | `priv_include/eink_driver.h` |
 
 The controller files are named after their chips for the same reason the charger
 driver is `bq25186` rather than `charger`: the name says which datasheet the
 register writes came from. `eink.c` is the panel-agnostic half and holds no
-controller registers at all.
+controller registers at all. It reaches the selected controller only through
+`eink_driver` (`init`, `refresh_full`, optional `refresh_partial` and
+`can_refresh_partial`, `sleep`, BUSY polarity), so the refresh policy, meaning
+partial vs. full and the forced full refresh every
+`CONFIG_EINK_FULL_REFRESH_INTERVAL` frames, exists once. Each driver decides
+only whether a partial refresh is *possible*: the SSD1681 after a full refresh
+since init, the SSD1680 while the red plane matches the glass (it keeps the
+glass image in RTC memory, so this holds across deep sleep), the JD79660 never.
 
 These were four separate components at first, and that was a mistake worth
 recording. A component is a unit of *dependency and reuse*, not of file

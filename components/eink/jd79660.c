@@ -4,27 +4,33 @@
 
 #if EINK_PANEL_JD79660_COLOR
 
+#include "eink_driver.h"
 #include "esp_check.h"
 
 static const char *TAG = "jd79660";
 
-/* Command set, JD79660 datasheet v1.0.3. Only what this driver uses. */
-#define CMD_PANEL_SETTING 0x00
-#define CMD_POWER_OFF 0x02
-#define CMD_POWER_ON 0x04
-#define CMD_BOOSTER_SOFT_START 0x06
-#define CMD_DEEP_SLEEP 0x07
-#define CMD_DISPLAY_START_TRANSMISSION 0x10
-#define CMD_DISPLAY_REFRESH 0x12
-#define CMD_VCOM_DATA_INTERVAL 0x50
-#define CMD_RESOLUTION_SETTING 0x61
-#define CMD_PARTIAL_WINDOW 0x83
-#define CMD_CASCADE_SETTING 0x4D
-#define CMD_PLL_UNDOCUMENTED 0x30
+/* Command set, JD79660AA datasheet v1.0.4 (docs/datasheets/), section 8.
+ * Only what this driver uses. */
+#define CMD_PANEL_SETTING 0x00              // R00H PSR
+#define CMD_POWER_OFF 0x02                  // R02H POF
+#define CMD_POWER_ON 0x04                   // R04H PON
+#define CMD_BOOSTER_SOFT_START 0x06         // R06H BTST
+#define CMD_DEEP_SLEEP 0x07                 // R07H DSLP
+#define CMD_DISPLAY_START_TRANSMISSION 0x10 // R10H DTM
+#define CMD_DISPLAY_REFRESH 0x12            // R12H DRF
+#define CMD_PLL_CONTROL 0x30                // R30H PLL
+#define CMD_VCOM_DATA_INTERVAL 0x50         // R50H CDI
+#define CMD_RESOLUTION_SETTING 0x61         // R61H TRES
+#define CMD_PARTIAL_WINDOW 0x83             // R83H PTL
+
+/* Not in the v1.0.4 register table. They come from Good Display's demo for
+ * this panel (via GxEPD2) and the display works with them, so they stay -
+ * but nothing about them can be checked against the datasheet. */
+#define CMD_UNDOCUMENTED_4D 0x4D // the demo calls it a cascade setting
+#define CMD_UNDOCUMENTED_E9 0xE9
 #define CMD_FAST_MODE_ENABLE 0xE0
-#define CMD_FAST_MODE_TRIGGER 0xA5
 #define CMD_FAST_MODE_VALUE 0xE6
-#define CMD_TEMP_UNDOCUMENTED 0xE9
+#define CMD_FAST_MODE_TRIGGER 0xA5
 
 /* Reset: the datasheet asks for 20 ms high, 40 ms low and 50 ms of settling.
  * Good Display's demo runs 2 ms pulses and works, but nothing here is timing
@@ -198,5 +204,22 @@ esp_err_t jd79660_sleep(void)
     s_bus = NULL;
     return ESP_OK;
 }
+
+/* ---- eink_driver_t adapter: one packed plane, no partial mode. */
+
+static esp_err_t driver_refresh_full(const uint8_t *frame, const uint8_t *red)
+{
+    (void)red;
+    return jd79660_refresh(frame);
+}
+
+const eink_driver_t eink_driver = {
+    .busy_active_level = 0, // the JD79660 holds BUSY low while it works
+    .init = jd79660_init,
+    .refresh_full = driver_refresh_full,
+    .refresh_partial = NULL,
+    .can_refresh_partial = NULL,
+    .sleep = jd79660_sleep,
+};
 
 #endif /* EINK_PANEL_JD79660_COLOR */
