@@ -5,8 +5,13 @@
  * swap is a Kconfig choice rather than a rewrite.
  *
  * Register flow taken from GxEPD2's GxEPD2_154c_GDEM0154F51H, which follows
- * Good Display's own demo for the panel. WeAct ships only the datasheet PDF for
- * this variant, no reference code.
+ * Good Display's own demo for the panel, and checked against the JD79660AA
+ * datasheet v1.0.4 (docs/datasheets/). A few registers the demo writes are
+ * not in that datasheet; jd79660.c marks them.
+ *
+ * No partial refresh: the controller's only partial mechanism is a source
+ * window over the same MTP four-colour waveform - no faster LUT, same ~20 s.
+ * See set_full_window() in jd79660.c.
  *
  * Chip driver only: it takes a packed 2 bpp frame and puts it on the glass. It
  * owns no framebuffer and decides nothing about refresh policy. The transport
@@ -39,7 +44,10 @@ extern "C" {
 #define JD79660_HEIGHT 200
 #define JD79660_FRAME_BYTES ((JD79660_WIDTH / 4) * JD79660_HEIGHT) // 10000
 
-/* The two-bit codes the controller expects per pixel. */
+/* The two-bit codes the controller expects per pixel. The controller itself
+ * only knows Gray0..Gray3 (DTM, DDX = 1); which colour each one shows is set
+ * by the panel's MTP waveform, so this mapping comes from the panel vendor,
+ * not from the controller datasheet. */
 typedef enum {
     JD79660_BLACK = 0x00,
     JD79660_WHITE = 0x01,

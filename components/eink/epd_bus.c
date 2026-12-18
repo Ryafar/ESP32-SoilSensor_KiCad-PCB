@@ -307,7 +307,15 @@ esp_err_t epd_bus_wait_idle(epd_bus_handle_t bus, int timeout_ms)
     ESP_RETURN_ON_FALSE(bus != NULL, ESP_ERR_INVALID_ARG, TAG, "bus is NULL");
     ESP_RETURN_ON_FALSE(bus->powered, ESP_ERR_INVALID_STATE, TAG, "bus is powered down");
 
-    int waited_ms = 0;
+    /* Give the controller time to assert BUSY before the first look. The
+     * datasheets only say BUSY goes active "after" a command, not how soon,
+     * and a read in that gap reports idle: a 20 s refresh then "finishes"
+     * at once, and the next command lands on a controller that ignores it
+     * while busy - which surfaces later as a timeout somewhere else, with the
+     * rail cut in the middle of a refresh. One poll interval costs nothing
+     * next to the operations this waits for. */
+    delay_ms(EPD_BUS_BUSY_POLL_MS);
+    int waited_ms = EPD_BUS_BUSY_POLL_MS;
     while (epd_bus_is_busy(bus)) {
         if (waited_ms >= timeout_ms) {
             /* Either the panel is not there, BUSY is on the wrong pin, or its
