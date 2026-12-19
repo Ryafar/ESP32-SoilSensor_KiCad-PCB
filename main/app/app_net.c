@@ -25,9 +25,7 @@ static const char *TAG = "app_net";
  * password does not stall the first measurement for a minute. */
 #define WIFI_CONNECT_TIMEOUT_MS 15000
 
-/* The driver retries on its own schedule after this; the point of a bounded
- * count here is to get "wrong password" into the log instead of an endless
- * quiet retry. */
+/* Limit association retries during each publish attempt. */
 #define WIFI_CONNECT_ATTEMPTS 5
 
 /* How long to wait for the broker to acknowledge the state publish. Generous:
@@ -36,10 +34,7 @@ static const char *TAG = "app_net";
 #define PUBLISH_ACK_TIMEOUT_MS 5000
 
 /* How long to wait for the MQTT CONNECT to complete before giving up on this
- * cycle. app_net_start() returns as soon as there is an IP address, because the
- * measurement should not wait on the broker - but the publish has to, or a
- * broker that takes half a second to answer means the samples are buffered
- * every single cycle while the network is perfectly fine. */
+ * cycle. The publisher waits because the connection continues in the background. */
 #define MQTT_CONNECT_TIMEOUT_MS 10000
 
 #define GOT_IP_BIT BIT0
@@ -54,10 +49,8 @@ static const char *TAG = "app_net";
  * failed association, a broker restart) that it should not paint the device as
  * dead, three in a row is not.
  *
- * This replaces an availability topic with a last will. A device that sleeps
- * between cycles disconnects ungracefully by design, so a last will would
- * publish "offline" on almost every cycle and the availability state would say
- * nothing about the device. A timeout does. */
+ * This replaces an availability topic with a last will: availability between
+ * the intentionally disconnected publish cycles is based on the timeout. */
 static uint32_t expire_after_s(void)
 {
     return 3 * app_settings()->interval_s * app_settings()->publish_every;
@@ -108,6 +101,14 @@ static bool s_mqtt_connected;
  * name, a sensor switched off - product design §8.5). */
 static RTC_DATA_ATTR bool s_discovery_sent;
 static int s_wifi_attempts;
+static bool s_netif_initialized;
+static bool s_event_loop_created;
+static bool s_sta_created;
+static bool s_wifi_initialized;
+static bool s_wifi_handler_registered;
+static bool s_ip_handler_registered;
+static bool s_wifi_started;
+static bool s_mqtt_started;
 
 /* Derived from the station MAC, so two boards on the same broker do not fight
  * over one set of entities. */
@@ -124,11 +125,17 @@ static int s_pending_msg_id = -1;
 static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-        esp_wifi_connect();
+        if (s_wifi_started) {
+            esp_wifi_connect();
+        }
         return;
     }
 
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        xEventGroupClearBits(s_events, GOT_IP_BIT);
+        if (!s_wifi_started) {
+            return;
+        }
         const wifi_event_sta_disconnected_t *event = data;
         s_wifi_attempts++;
         /* The reason code is the whole diagnosis here: 15 is a wrong password,
@@ -138,14 +145,15 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         if (s_wifi_attempts < WIFI_CONNECT_ATTEMPTS) {
             esp_wifi_connect();
         } else {
-            ESP_LOGE(TAG, "giving up on the association for now; measurements "
-                          "continue and the driver keeps retrying in the "
-                          "background");
+            ESP_LOGE(TAG, "giving up on the association for this cycle");
         }
         return;
     }
 
     if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        if (!s_wifi_started) {
+            return;
+        }
         const ip_event_got_ip_t *event = data;
         ESP_LOGI(TAG, "got " IPSTR, IP2STR(&event->ip_info.ip));
         s_wifi_attempts = 0;
@@ -211,19 +219,38 @@ static void build_identity(void)
 
 static esp_err_t start_wifi(void)
 {
-    ESP_RETURN_ON_ERROR(esp_netif_init(), TAG, "netif init failed");
-    ESP_RETURN_ON_ERROR(esp_event_loop_create_default(), TAG, "event loop failed");
-    ESP_RETURN_ON_FALSE(esp_netif_create_default_wifi_sta() != NULL, ESP_FAIL, TAG,
-                        "could not create the STA netif");
-
-    wifi_init_config_t init_config = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_RETURN_ON_ERROR(esp_wifi_init(&init_config), TAG, "wifi init failed");
-    ESP_RETURN_ON_ERROR(esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
-                                                            wifi_event_handler, NULL, NULL),
-                        TAG, "wifi handler failed");
-    ESP_RETURN_ON_ERROR(esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
-                                                            wifi_event_handler, NULL, NULL),
-                        TAG, "ip handler failed");
+    if (!s_netif_initialized) {
+        ESP_RETURN_ON_ERROR(esp_netif_init(), TAG, "netif init failed");
+        s_netif_initialized = true;
+    }
+    if (!s_event_loop_created) {
+        ESP_RETURN_ON_ERROR(esp_event_loop_create_default(), TAG, "event loop failed");
+        s_event_loop_created = true;
+    }
+    if (!s_sta_created) {
+        ESP_RETURN_ON_FALSE(esp_netif_create_default_wifi_sta() != NULL, ESP_FAIL, TAG,
+                            "could not create the STA netif");
+        s_sta_created = true;
+    }
+    if (!s_wifi_initialized) {
+        wifi_init_config_t init_config = WIFI_INIT_CONFIG_DEFAULT();
+        ESP_RETURN_ON_ERROR(esp_wifi_init(&init_config), TAG, "wifi init failed");
+        s_wifi_initialized = true;
+    }
+    if (!s_wifi_handler_registered) {
+        ESP_RETURN_ON_ERROR(esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
+                                                                wifi_event_handler, NULL, NULL),
+                            TAG, "wifi handler failed");
+        s_wifi_handler_registered = true;
+    }
+    if (!s_ip_handler_registered) {
+        ESP_RETURN_ON_ERROR(esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
+                                                                wifi_event_handler, NULL, NULL),
+                            TAG, "ip handler failed");
+        s_ip_handler_registered = true;
+    }
+    ESP_RETURN_ON_FALSE(!s_wifi_started, ESP_ERR_INVALID_STATE, TAG,
+                        "wifi is still running");
 
     /* Copied in rather than initialised from literals: the credentials are
      * settings now, and wifi_config_t holds fixed arrays. An empty password
@@ -241,7 +268,15 @@ static esp_err_t start_wifi(void)
     ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_STA), TAG, "set mode failed");
     ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_STA, &wifi_config), TAG,
                         "set config failed");
-    ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "wifi start failed");
+    s_wifi_attempts = 0;
+    xEventGroupClearBits(s_events, GOT_IP_BIT | CONNECTED_BIT | PUBLISHED_BIT);
+    s_wifi_started = true;
+    const esp_err_t err = esp_wifi_start();
+    if (err != ESP_OK) {
+        s_wifi_started = false;
+        ESP_LOGE(TAG, "wifi start failed: %s", esp_err_to_name(err));
+        return err;
+    }
     return ESP_OK;
 }
 
@@ -252,10 +287,7 @@ static esp_err_t start_mqtt(void)
         .credentials.username = optional_credential(app_settings()->mqtt_username),
         .credentials.authentication.password =
             optional_credential(app_settings()->mqtt_password),
-        /* No last will. A device that deep-sleeps between cycles always
-         * disconnects ungracefully, so a will would fire on nearly every cycle
-         * and mean nothing; EXPIRE_AFTER_S in the discovery payload is what
-         * tells Home Assistant the device has gone quiet. */
+        /* No last will: availability is based on the discovery timeout. */
         .buffer.size = MQTT_BUFFER_LEN,
         .buffer.out_size = MQTT_BUFFER_LEN,
     };
@@ -265,7 +297,11 @@ static esp_err_t start_mqtt(void)
     ESP_RETURN_ON_ERROR(esp_mqtt_client_register_event(s_mqtt, MQTT_EVENT_ANY,
                                                        mqtt_event_handler, NULL),
                         TAG, "mqtt handler failed");
-    return esp_mqtt_client_start(s_mqtt);
+    const esp_err_t err = esp_mqtt_client_start(s_mqtt);
+    if (err == ESP_OK) {
+        s_mqtt_started = true;
+    }
+    return err;
 }
 
 /* One discovery message per entity. They all share the same state topic and
@@ -445,8 +481,12 @@ static esp_err_t publish_discovery(void)
 
 esp_err_t app_net_start(void)
 {
-    s_events = xEventGroupCreate();
-    ESP_RETURN_ON_FALSE(s_events != NULL, ESP_ERR_NO_MEM, TAG, "event group failed");
+    ESP_RETURN_ON_FALSE(s_mqtt == NULL, ESP_ERR_INVALID_STATE, TAG,
+                        "previous MQTT client was not stopped");
+    if (s_events == NULL) {
+        s_events = xEventGroupCreate();
+        ESP_RETURN_ON_FALSE(s_events != NULL, ESP_ERR_NO_MEM, TAG, "event group failed");
+    }
 
     ESP_RETURN_ON_ERROR(start_wifi(), TAG, "wifi startup failed");
     build_identity(); // needs the MAC, which needs the driver started
@@ -459,7 +499,7 @@ esp_err_t app_net_start(void)
     }
 
     ESP_RETURN_ON_ERROR(start_mqtt(), TAG, "mqtt startup failed");
-    return (bits & GOT_IP_BIT) ? ESP_OK : ESP_ERR_TIMEOUT;
+    return ESP_OK;
 }
 
 bool app_net_is_connected(void)
@@ -571,10 +611,7 @@ esp_err_t app_net_publish(const app_sample_t *samples, size_t count)
                         "nothing to publish");
 
     if (!s_mqtt_connected) {
-        /* The client connects in the background while the measurement runs, so
-         * arriving here before it finished is normal, not a failure. Waiting is
-         * the whole point: giving up now would buffer a sample the broker was
-         * a few hundred milliseconds away from accepting. */
+        /* The client connects in the background; wait for it before publishing. */
         ESP_LOGI(TAG, "waiting up to %d ms for the broker", MQTT_CONNECT_TIMEOUT_MS);
         const EventBits_t bits = xEventGroupWaitBits(s_events, CONNECTED_BIT, pdFALSE,
                                                      pdTRUE,
@@ -591,7 +628,6 @@ esp_err_t app_net_publish(const app_sample_t *samples, size_t count)
          * state message, so Home Assistant has somewhere to put the value it
          * is about to receive. */
         ESP_RETURN_ON_ERROR(publish_discovery(), TAG, "discovery failed");
-        s_discovery_sent = true;
     }
 
     wifi_ap_record_t ap = {0};
@@ -674,25 +710,45 @@ esp_err_t app_net_publish(const app_sample_t *samples, size_t count)
         return ESP_ERR_TIMEOUT;
     }
 
+    /* The state PUBACK follows the queued discovery publishes on the connection. */
+    s_discovery_sent = true;
     ESP_LOGI(TAG, "published %u samples (%d bytes): %s", (unsigned)included, at, payload);
     return ESP_OK;
 }
 
 esp_err_t app_net_stop(void)
 {
+    esp_err_t result = ESP_OK;
     if (s_mqtt != NULL) {
-        /* A clean DISCONNECT rather than just dropping the socket: the broker
-         * then knows the station left on purpose. */
-        esp_mqtt_client_disconnect(s_mqtt);
-        esp_mqtt_client_stop(s_mqtt);
-        esp_mqtt_client_destroy(s_mqtt);
-        s_mqtt = NULL;
-        s_mqtt_connected = false;
+        if (s_mqtt_started) {
+            /* stop sends MQTT DISCONNECT itself when connected. */
+            const esp_err_t err = esp_mqtt_client_stop(s_mqtt);
+            if (err != ESP_OK) {
+                ESP_LOGW(TAG, "MQTT stop failed: %s", esp_err_to_name(err));
+                result = err;
+            }
+            s_mqtt_started = false;
+        }
+        const esp_err_t err = esp_mqtt_client_destroy(s_mqtt);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "MQTT destroy failed: %s", esp_err_to_name(err));
+            result = err;
+        } else {
+            s_mqtt = NULL;
+            s_mqtt_connected = false;
+        }
     }
 
-    /* Only stop, no deinit: everything about to be freed is in RAM the deep
-     * sleep clears anyway, and esp_wifi_stop() is what actually sends the
-     * disassociation and turns the radio off. */
-    esp_wifi_stop();
-    return ESP_OK;
+    if (s_wifi_started) {
+        s_wifi_started = false;
+        const esp_err_t err = esp_wifi_stop();
+        if (err != ESP_OK) {
+            s_wifi_started = true;
+            ESP_LOGW(TAG, "wifi stop failed: %s", esp_err_to_name(err));
+            result = err;
+        } else {
+            ESP_LOGI(TAG, "wifi stopped after publish attempt");
+        }
+    }
+    return result;
 }

@@ -228,10 +228,6 @@ static RTC_DATA_ATTR uint32_t s_k3_presses;
 static bool s_air_ready;
 static bool s_soil_temp_ready;
 
-/* Whether app_net_start() ran this wake: only then is there anything to
- * publish through or to stop. */
-static bool s_network_started;
-
 /* The optional readings of this wake, taken by read_climate() before the
  * radio and the panel warm the board, and copied into the sample later. */
 static struct {
@@ -665,30 +661,33 @@ static void measure_once(void)
     }
 
 #if APP_ENABLE_NETWORK
-    if (reporting_cycle && s_network_started) {
-        /* Copied out into one flat array rather than published straight from
-         * the ring, which saves the publisher from knowing that the buffer
-         * wraps. Static for the same reason app_net's payload is: with deep
-         * sleep this runs on the main task, whose stack has no room for a
-         * kilobyte of samples on top of the publish. */
-        static app_sample_t bundle[APP_BUFFER_SLOTS];
-        size_t count = 0;
-        for (const app_sample_t *sample_at = app_buffer_at(0); sample_at != NULL;
-             sample_at = app_buffer_at(count)) {
-            bundle[count++] = *sample_at;
+    if (reporting_cycle && app_settings_use_network()) {
+        const esp_err_t start_err = app_net_start();
+        if (start_err != ESP_OK) {
+            ESP_LOGW(TAG, "network not up (%s) - samples stay buffered",
+                     esp_err_to_name(start_err));
+        } else {
+            /* Static because the main task's stack cannot hold this bundle. */
+            static app_sample_t bundle[APP_BUFFER_SLOTS];
+            size_t count = 0;
+            for (const app_sample_t *sample_at = app_buffer_at(0); sample_at != NULL;
+                 sample_at = app_buffer_at(count)) {
+                bundle[count++] = *sample_at;
+            }
+
+            const esp_err_t err = app_net_publish(bundle, count);
+            if (err == ESP_OK) {
+                /* Failed publishes leave the samples for the next cycle. */
+                app_buffer_clear();
+            } else if (err != ESP_ERR_INVALID_STATE) {
+                ESP_LOGW(TAG, "publish failed: %s - %u samples stay buffered",
+                         esp_err_to_name(err), (unsigned)count);
+            }
         }
 
-        const esp_err_t err = app_net_publish(bundle, count);
-        if (err == ESP_OK) {
-            /* Only now. Anything else - no association, refused connection,
-             * missing PUBACK - leaves the samples where they are, and the next
-             * cycle sends more rather than less. */
-            app_buffer_clear();
-        } else if (err != ESP_ERR_INVALID_STATE) {
-            /* ESP_ERR_INVALID_STATE is "not connected", which app_net has
-             * already logged - no second line for the same fact. */
-            ESP_LOGW(TAG, "publish failed: %s - %u samples stay buffered",
-                     esp_err_to_name(err), (unsigned)count);
+        const esp_err_t stop_err = app_net_stop();
+        if (stop_err != ESP_OK) {
+            ESP_LOGW(TAG, "network shutdown failed: %s", esp_err_to_name(stop_err));
         }
     }
 #endif
@@ -711,29 +710,6 @@ static void measure_once(void)
      * current and comes off the budget once deep sleep lands - for bench work
      * it is the fastest way to see the state from across the room. */
     show_status(sample.charging ? RGB_STATUS_CHARGING : RGB_STATUS_OFF);
-}
-
-static void start_network(void)
-{
-#if APP_ENABLE_NETWORK
-    /* Offline, or never set up: the radio stays down for good, not just this
-     * cycle. app_settings has already said which of the two it is. */
-    if (!app_settings_use_network()) {
-        return;
-    }
-
-    /* Before the measurement, so this cycle's sample can be published.
-     * Failing to associate is not fatal: the reading still reaches the log and
-     * the screen. */
-    s_network_started = true;
-    const esp_err_t err = app_net_start();
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "network not up (%s) - measuring anyway", esp_err_to_name(err));
-    }
-#else
-    ESP_LOGW(TAG, "APP_ENABLE_NETWORK is 0 - radio stays down, nothing is "
-                  "published, readings go to the log only");
-#endif
 }
 
 /* Reads the charger's latched flags - the one place in the application that
@@ -1177,7 +1153,6 @@ void app_run(void)
     ESP_LOGW(TAG, "APP_SOIL_TEST_MODE is 1 - no sleep, soil every %d s, publish every %d s, "
                   "screen not redrawn",
              SOIL_TEST_LOG_MS / 1000, SOIL_TEST_PUBLISH_MS / 1000);
-    start_network();
     xTaskCreate(soil_test_task, "soil_test", MEASURE_TASK_STACK, NULL, MEASURE_TASK_PRIO,
                 NULL);
     return;
@@ -1194,29 +1169,12 @@ void app_run(void)
             enter_deep_sleep(true);
         }
 
-        /* Now, and not inside measure_once(): on a publish cycle the radio comes
-         * up next, and the air reading has to be taken before it does. */
+        /* Read the air before the radio or panel warm the board. */
         read_climate();
-
-        /* Same predicate as measure_once() uses, one cycle ahead of the counter:
-         * the radio has to be up before the sample exists. */
-        const bool publish_cycle = s_force_report || is_reporting_cycle(s_measurements + 1);
-        if (publish_cycle) {
-            start_network();
-        }
-
         measure_once();
-
-#if APP_ENABLE_NETWORK
-        if (s_network_started) {
-            app_net_stop();
-        }
-#endif
-
         enter_deep_sleep(false);
     }
 
-    start_network();
     xTaskCreate(measure_task, "measure", MEASURE_TASK_STACK, NULL, MEASURE_TASK_PRIO,
                 NULL);
 

@@ -7,10 +7,8 @@
  * that adds nothing (firmware-architecture.md, "When a wrapper earns its
  * place").
  *
- * With deep sleep the radio comes up once per publish cycle and goes down
- * again: app_net_start(), app_net_publish(), app_net_stop(), sleep. In the
- * bench loop (deep sleep off in setup) it is started once and left up, which is
- * the same three calls with the stop at the end never happening.
+ * The radio comes up for each publish cycle and is stopped immediately after
+ * the publish, before the display refresh. This also applies in bench mode.
  */
 #pragma once
 
@@ -20,11 +18,9 @@
 
 #include "app_sample.h"
 
-/* Brings up NVS, the event loop, the station interface and the MQTT client, and
- * waits for an IP address. Returns ESP_ERR_TIMEOUT if the association does not
- * complete - the caller is expected to keep measuring anyway, because a
- * measurement that reaches the log is worth more than one that is skipped
- * because the network is down. */
+/* Starts the station interface and MQTT client and waits for an IP address.
+ * The MQTT client is still started if association times out. Call
+ * app_net_stop() after every attempt, including a failed start. */
 esp_err_t app_net_start(void);
 
 /* True once MQTT is connected. Publishing before that is not an error, it just
@@ -42,7 +38,6 @@ bool app_net_is_connected(void);
  * and a device that sleeps immediately afterwards takes the message with it. */
 esp_err_t app_net_publish(const app_sample_t *samples, size_t count);
 
-/* Disconnects MQTT and stops the radio. Called before deep sleep - not to save
- * the microamps of the few milliseconds involved, but so the access point and
- * the broker see the station leave rather than time out. */
+/* Disconnects MQTT and stops the radio, including after a partial start.
+ * The networking infrastructure is retained for the next publish cycle. */
 esp_err_t app_net_stop(void);

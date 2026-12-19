@@ -151,6 +151,10 @@ taken on a collapsing rail is worse than no measurement. The display is the last
 thing before sleep because it is the only step that can be skipped without
 losing data.
 
+WiFi and MQTT run only for a publish attempt and are stopped before the
+display refresh, including when deep sleep is disabled for bench work. Setup
+mode keeps its network active while the configuration page is in use.
+
 ---
 
 ## 3. Power
