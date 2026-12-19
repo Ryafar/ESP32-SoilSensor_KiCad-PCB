@@ -19,7 +19,22 @@ menu "E-ink display"
             Partial refreshes are fast and quiet but leave ghosting behind. A
             full refresh clears it and costs a visible flash plus several
             seconds. 0 forces every refresh to be a full one. Ignored on the
-            four-colour panel, which has no partial mode.
+            four-colour panel, which has no partial mode. On the three-colour
+            2.9" panel a partial refresh is black/white only: any frame that
+            changes the red plane is promoted to a full refresh regardless.
+
+    config SSD1680_PARTIAL_DRIVE_FRAMES
+        int "Three-colour 2.9\" panel: partial refresh drive length (frames)"
+        default 30
+        range 1 255
+        help
+            How many frames a pixel that changes is driven for during a partial
+            refresh on the SSD1680 panel. The panel's OTP holds only the
+            three-colour waveform, so the partial waveform is written by the
+            driver and this is its one tuning knob. Too short leaves changed
+            pixels grey and earlier digits showing through; too long costs time
+            and pushes the pixel past saturation. Tune on the real module at
+            the coldest temperature it has to work at.
 
     config JD79660_FAST_MODE
         bool "Four-colour panel: use the fast refresh waveform"

@@ -1,19 +1,27 @@
 #include "eink_test_task.h"
 
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
 #include "config.h"
 #include "eink.h"
+#include "eink_canvas.h"
 #include "eink_panel.h"
 
 static const char *TAG = "eink_test";
 
-/* Long enough to look at the panel and compare it against the log line. The
- * four-colour panel earns a longer look: its refresh alone is ~21 s, so a short
- * hold makes the whole run feel like it is racing past. */
+/* Partial-refresh step: a counter drawn this many times over one white page. */
+#define PARTIAL_STEPS 5
+#define PARTIAL_DIGIT_H (EINK_CANVAS_HEIGHT / 2)
+#define PARTIAL_DIGIT_W (PARTIAL_DIGIT_H / 2)
+#define PARTIAL_STROKE (PARTIAL_DIGIT_H / 8)
+
+/* Long enough to look at the panel and compare it against the log line. */
 #if EINK_PANEL_JD79660_COLOR
+#define SCREEN_HOLD_MS 8000
+#elif EINK_PANEL_SSD1680_BWR
 #define SCREEN_HOLD_MS 8000
 #else
 #define SCREEN_HOLD_MS 4000
@@ -42,12 +50,20 @@ static const struct {
      "corner the square sits in tells you the orientation; a missing frame edge "
      "means the window is offset",
      EINK_PATTERN_QUADRANT},
-    {"25 px checkerboard, 8x8 squares, flush with all four edges. Diagonal "
+#if EINK_PANEL_SSD1680_BWR
+    {"8 px checkerboard, flush with all four edges. Diagonal "
+#else
+    {"25 px checkerboard, flush with all four edges. Diagonal "
+#endif
      "stripes instead of squares means the row stride is wrong",
      EINK_PATTERN_CHECKER},
 #if EINK_PANEL_JD79660_COLOR
     {"four horizontal bands, top to bottom: white, black, yellow, red. This is "
      "the only step that exercises the colour planes at all",
+     EINK_PATTERN_COLORS},
+#elif EINK_PANEL_SSD1680_BWR
+    {"three horizontal bands, top to bottom: white, black, red. This exercises "
+     "both image planes",
      EINK_PATTERN_COLORS},
 #endif
 };
@@ -86,6 +102,9 @@ void eink_test_task(void *arg)
     ESP_LOGI(TAG, "four-colour panel: every refresh is a full one (~21 s) - "
                   "the controller has no partial mode. Five patterns, so budget "
                   "about two and a half minutes");
+#elif EINK_PANEL_SSD1680_BWR
+    ESP_LOGI(TAG, "three-colour panel: ~15 s full refresh with red, black/white-only "
+                  "partial refresh afterwards");
 #else
     ESP_LOGI(TAG, "black/white panel: ~2.5 s full refresh, ~0.5 s partial");
 #endif
@@ -102,6 +121,35 @@ void eink_test_task(void *arg)
         }
         vTaskDelay(pdMS_TO_TICKS(SCREEN_HOLD_MS));
     }
+
+#if !EINK_PANEL_JD79660_COLOR
+    /* Partial refresh, after the patterns so a failure here cannot hide one of
+     * them. The first frame is full because the last pattern may have left
+     * red on the glass; the counter after it should change without a flash,
+     * and in well under the full-refresh time. Inverted digits mean the
+     * partial waveform drives the wrong polarity; grey digits or old digits
+     * showing through mean it drives too briefly. */
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "partial refresh: white page (full), then counting 1..%d in black "
+                      "with no flash between digits", PARTIAL_STEPS);
+        eink_canvas_clear(EINK_WHITE);
+        err = eink_refresh(true);
+        for (int i = 1; err == ESP_OK && i <= PARTIAL_STEPS; i++) {
+            eink_canvas_clear(EINK_WHITE);
+            eink_canvas_digit((EINK_CANVAS_WIDTH - PARTIAL_DIGIT_W) / 2,
+                              (EINK_CANVAS_HEIGHT - PARTIAL_DIGIT_H) / 2, PARTIAL_DIGIT_W,
+                              PARTIAL_DIGIT_H, PARTIAL_STROKE, i, EINK_BLACK);
+            const int64_t started_us = esp_timer_get_time();
+            err = eink_refresh(false);
+            ESP_LOGI(TAG, "digit %d: %s in %lld ms", i, esp_err_to_name(err),
+                     (esp_timer_get_time() - started_us) / 1000);
+            vTaskDelay(pdMS_TO_TICKS(1000));
+        }
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "partial refresh step failed: %s", esp_err_to_name(err));
+        }
+    }
+#endif
 
     /* The last image stays on the glass with the rail down - that is the whole
      * point of e-paper, and it is also the state the device sleeps in. */

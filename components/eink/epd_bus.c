@@ -11,7 +11,8 @@
 
 static const char *TAG = "epd_bus";
 
-/* Frames are 5 kB (1 bpp) or 10 kB (2 bpp) and get sent in pieces this size.
+/* Frame planes range from 4,736 bytes (SSD1680) to 10 kB (JD79660) and are
+ * sent in pieces this size.
  * The bounce buffer exists so callers may pass a framebuffer from any heap:
  * spi_device_polling_transmit() rejects buffers that are not DMA-capable once
  * DMA is enabled, and a driver that fails depending on where its caller
@@ -94,7 +95,7 @@ static esp_err_t install_spi(struct epd_bus *bus)
 
     const spi_device_interface_config_t device_config = {
         .clock_speed_hz = bus->config.clock_hz,
-        .mode = 0, // both controllers sample on the rising edge, clock idles low
+        .mode = 0, // all controllers sample on the rising edge, clock idles low
         .spics_io_num = -1, // CS is driven by hand, see epd_bus.h
         .queue_size = 1,
     };
@@ -306,7 +307,15 @@ esp_err_t epd_bus_wait_idle(epd_bus_handle_t bus, int timeout_ms)
     ESP_RETURN_ON_FALSE(bus != NULL, ESP_ERR_INVALID_ARG, TAG, "bus is NULL");
     ESP_RETURN_ON_FALSE(bus->powered, ESP_ERR_INVALID_STATE, TAG, "bus is powered down");
 
-    int waited_ms = 0;
+    /* Give the controller time to assert BUSY before the first look. The
+     * datasheets only say BUSY goes active "after" a command, not how soon,
+     * and a read in that gap reports idle: a 20 s refresh then "finishes"
+     * at once, and the next command lands on a controller that ignores it
+     * while busy - which surfaces later as a timeout somewhere else, with the
+     * rail cut in the middle of a refresh. One poll interval costs nothing
+     * next to the operations this waits for. */
+    delay_ms(EPD_BUS_BUSY_POLL_MS);
+    int waited_ms = EPD_BUS_BUSY_POLL_MS;
     while (epd_bus_is_busy(bus)) {
         if (waited_ms >= timeout_ms) {
             /* Either the panel is not there, BUSY is on the wrong pin, or its

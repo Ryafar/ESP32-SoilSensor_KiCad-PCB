@@ -209,8 +209,8 @@ void app_display_update(const app_sample_t *sample, bool battery_low)
         s_shown = state;
         s_have_frame = true;
         /* The duration is logged because it is the one cost of this feature
-         * that is easy to forget: on the four-colour panel it is twenty
-         * seconds of the measure task doing nothing else. */
+         * that is easy to forget: a colour-panel refresh keeps the measure
+         * task blocked for many seconds. */
         ESP_LOGI(TAG, "screen updated in %lld ms: soil %d %%, vbat %d mV%s%s", elapsed_ms,
                  sample->soil_percent, sample->battery_mv, sample->charging ? ", charging" : "",
                  battery_low ? ", battery low" : "");

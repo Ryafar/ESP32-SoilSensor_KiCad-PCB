@@ -72,6 +72,7 @@ typedef struct {
     /* Timing. */
     uint32_t interval_s;     // between measurements
     uint32_t publish_every;  // every n-th measurement talks to the broker
+    bool deep_sleep;         // false = stay awake and measure in a loop (bench mode)
 
     /* Hardware. The charge current follows from the capacity, see
      * app_settings_charge_current_ma(). */

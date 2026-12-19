@@ -3,12 +3,42 @@
 #include "app_settings.h"
 #include "config.h"
 #include "eink_canvas.h"
+#include "eink_panel.h"
 #include "qrcode.h"
 
-/* Screen layout, in pixels on the 200x200 glass. Collected here rather than
+/* Screen layout, in pixels on the selected glass. Collected here rather than
  * spread through the drawing code: this is the part that gets nudged when the
  * result is looked at on real hardware, and nudging it should not mean reading
  * the renderer. */
+#if EINK_PANEL_SSD1680_BWR
+#define MARGIN 8
+#define HEADER_Y 8
+#define DROP_RADIUS 7
+#define DROP_CX (MARGIN + DROP_RADIUS + 4)
+#define DROP_CY (HEADER_Y + 2 * DROP_RADIUS)
+#define BATTERY_W 38
+#define BATTERY_H 20
+#define BATTERY_X (EINK_CANVAS_WIDTH - MARGIN - BATTERY_W - 5)
+#define BATTERY_Y HEADER_Y
+#define BATTERY_WALL 2
+#define BATTERY_NUB_W 5
+#define BATTERY_NUB_H 10
+#define VALUE_Y 27
+#define VALUE_DIGIT_W 38
+#define VALUE_DIGIT_H 58
+#define VALUE_STROKE 8
+#define VALUE_GAP 7
+#define PERCENT_W 24
+#define PERCENT_H 32
+#define PERCENT_STROKE 5
+#define PERCENT_GAP 6
+#define BAR_X MARGIN
+#define BAR_Y 96
+#define BAR_W (EINK_CANVAS_WIDTH - 2 * MARGIN)
+#define BAR_H 24
+#define BAR_WALL 2
+#define ALERT_FRAME_THICKNESS 4
+#else
 #define MARGIN 8
 
 #define HEADER_Y 10
@@ -100,6 +130,7 @@ static const moisture_layout_t LAYOUT_COMPACT = {
  * this is the one state where the reading on the screen matters less than the
  * fact that the device is about to shut itself off. */
 #define ALERT_FRAME_THICKNESS 5
+#endif
 
 /* Coarse state-of-charge for the battery icon, linear between these two. It is
  * an indicator, not a fuel gauge - a real one needs the discharge curve and a
@@ -430,16 +461,20 @@ static void draw_qr(esp_qrcode_handle_t qr, void *user_data)
     const int size = esp_qrcode_get_size(qr);
     /* Integer scale only: a module that is 5 pixels here and 6 there is a
      * code some phones refuse to read. */
-    const int scale = EINK_CANVAS_WIDTH / (size + 2 * QR_QUIET_MODULES);
+    const int short_side =
+        EINK_CANVAS_WIDTH < EINK_CANVAS_HEIGHT ? EINK_CANVAS_WIDTH : EINK_CANVAS_HEIGHT;
+    const int scale = short_side / (size + 2 * QR_QUIET_MODULES);
     if (scale < 1) {
         return;
     }
-    const int origin = (EINK_CANVAS_WIDTH - size * scale) / 2;
+    const int qr_pixels = size * scale;
+    const int origin_x = (EINK_CANVAS_WIDTH - qr_pixels) / 2;
+    const int origin_y = (EINK_CANVAS_HEIGHT - qr_pixels) / 2;
 
     for (int y = 0; y < size; y++) {
         for (int x = 0; x < size; x++) {
             if (esp_qrcode_get_module(qr, x, y)) {
-                eink_canvas_fill_rect(origin + x * scale, origin + y * scale, scale, scale,
+                eink_canvas_fill_rect(origin_x + x * scale, origin_y + y * scale, scale, scale,
                                       EINK_BLACK);
             }
         }

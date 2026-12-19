@@ -1,17 +1,13 @@
-/* Framebuffer and drawing primitives for the 200x200 panel.
+/* Framebuffer and drawing primitives for the selected panel.
  *
  * Panel-agnostic on purpose: the pixel format is chosen at build time by the
- * #define in eink_panel.h, so the same drawing code produces a 1 bpp frame for the
- * SSD1681 and a 2 bpp frame for the JD79660 with no conversion pass and no
- * second buffer. The colour codes are the JD79660's own, which makes the
- * four-colour packing a plain store; on the black/white panel every colour that
- * is not EINK_WHITE lands as black, which is the right answer for an accent
- * colour on a panel that cannot show it.
+ * #define in eink_panel.h. The SSD1680 uses separate black/white and red
+ * 1 bpp planes; the other controllers use one packed frame.
  *
  * There is no font here, and that is a limit worth knowing before reusing this:
  * it draws numbers, bars and shapes. Seven-segment digits built from rectangles
  * cost a few hundred bytes of code against a few kilobytes for a bitmap font,
- * and they are far more legible at the sizes a 200x200 panel needs - but a
+ * and they are far more legible at the sizes an e-paper panel needs - but a
  * project that has to show words needs a font added here.
  *
  * Coordinates are pixels from the top-left. Every primitive clips; drawing
@@ -30,8 +26,13 @@
 extern "C" {
 #endif
 
+#if EINK_PANEL_SSD1680_BWR
+#define EINK_CANVAS_WIDTH 296
+#define EINK_CANVAS_HEIGHT 128
+#else
 #define EINK_CANVAS_WIDTH 200
 #define EINK_CANVAS_HEIGHT 200
+#endif
 
 #if EINK_PANEL_JD79660_COLOR
 #define EINK_CANVAS_BITS_PER_PIXEL 2
@@ -41,9 +42,15 @@ extern "C" {
 
 #define EINK_CANVAS_ROW_BYTES ((EINK_CANVAS_WIDTH * EINK_CANVAS_BITS_PER_PIXEL) / 8)
 #define EINK_CANVAS_BYTES (EINK_CANVAS_ROW_BYTES * EINK_CANVAS_HEIGHT)
+#if EINK_PANEL_SSD1680_BWR
+#define EINK_CANVAS_TOTAL_BYTES (EINK_CANVAS_BYTES * 2)
+#else
+#define EINK_CANVAS_TOTAL_BYTES EINK_CANVAS_BYTES
+#endif
 
-/* Values are the JD79660's two-bit colour codes. On the black/white panel only
- * EINK_WHITE is white. */
+/* Semantic colors accepted by all panel variants. On the 2.9" black/white/red
+ * panel, yellow maps to red; on black/white, every non-white color maps to
+ * black. */
 typedef enum {
     EINK_BLACK = 0,
     EINK_WHITE = 1,
@@ -51,10 +58,9 @@ typedef enum {
     EINK_RED = 3,
 } eink_color_t;
 
-/* The colour used for anything that should stand out - a low battery, a charge
- * indicator. Red on the four-colour panel, black on the other one, which is as
- * much emphasis as it has to give. */
-#if EINK_PANEL_JD79660_COLOR
+/* The colour used for anything that should stand out - a low battery or a
+ * charge indicator. */
+#if EINK_PANEL_JD79660_COLOR || EINK_PANEL_SSD1680_BWR
 #define EINK_ACCENT EINK_RED
 #else
 #define EINK_ACCENT EINK_BLACK
@@ -64,9 +70,12 @@ typedef enum {
 esp_err_t eink_canvas_init(void);
 void eink_canvas_deinit(void);
 
-/* The packed frame, in the format the selected controller expects.
- * EINK_CANVAS_BYTES long, NULL before init. */
+/* Main packed frame, in the selected controller's format. For SSD1680 this is
+ * the black/white plane. EINK_CANVAS_BYTES long, NULL before init. */
 const uint8_t *eink_canvas_frame(void);
+
+/* Red plane for the SSD1680 panel; NULL for panels with a single frame. */
+const uint8_t *eink_canvas_red_frame(void);
 
 void eink_canvas_clear(eink_color_t color);
 void eink_canvas_pixel(int x, int y, eink_color_t color);

@@ -1,4 +1,4 @@
-/* WeAct Studio 1.54" e-paper module, 200x200 - panel, transport and rail.
+/* WeAct Studio e-paper modules - panel, transport and rail.
  *
  * Reusable as-is: this component knows about a panel, not about a device. It
  * has no idea what is being displayed, holds no layout and no thresholds, and
@@ -14,32 +14,39 @@
  * The split in use is: draw with the canvas, then call eink_refresh(). What the
  * picture means is the caller's business; this file only gets it onto glass.
  *
- * Inside, the component splits into four files, each named for what it is:
+ * Inside, the component splits into these files, each named for what it is:
  *
  *   eink.c         lifecycle, refresh policy, bring-up patterns. This header.
  *   eink_canvas.c  drawing primitives and the pixel packing.
- *   epd_bus.c      SPI, D/C, RST, BUSY and the rail - the half both
+ *   epd_bus.c      SPI, D/C, RST, BUSY and the rail - the half all
  *                  controllers share.
  *   jd79660.c      the four-colour controller, register for register.
- *   ssd1681.c      the black/white one. Only one of the two is compiled.
+ *   ssd1681.c      the 1.54" black/white controller.
+ *   ssd1680.c      the 2.9" black/white/red controller.
  *
  * The controller files are named after their chips for the same reason a
  * charger driver is called bq25186 rather than "charger": the name says which
  * datasheet the register writes came from. eink.c itself contains no controller
- * registers at all.
+ * registers at all: it reaches the selected controller only through the
+ * eink_driver_t table in priv_include/eink_driver.h, which each controller
+ * file fills in.
  *
- * Two panels are supported, picked by the #define in eink_panel.h:
+ * Panels are selected by a #define in eink_panel.h:
  *
- *   JD79660   WeAct Studio 1.54" four colour, panel GDEM0154F51H. Fitted
- *             today. 200x200, black/white/red/yellow, ~21 s per refresh and no
- *             partial mode - every update is a full one.
+ *   JD79660   WeAct Studio 1.54" four colour, panel GDEM0154F51H. 200x200,
+ *             black/white/red/yellow, ~21 s per refresh and no partial mode.
  *   SSD1681   WeAct Studio 1.54" black/white, panel GDEH0154D67. 200x200,
  *             ~2.5 s full refresh, ~0.5 s partial.
+ *   SSD1680   WeAct Studio 2.9" black/white/red, panel YRD0290RWS800F6HP.
+ *             296x128 landscape, two 1 bpp planes. ~15 s full three-colour
+ *             refresh; black/white-only partial refresh while red is
+ *             unchanged.
  *
- * The choice is build-time because it sets the framebuffer depth. Nothing
- * outside this component has to know which one is fitted - a caller that draws
- * in EINK_RED gets red on one panel and black on the other, and needs no
- * branch of its own.
+ * The choice is build-time because it sets the canvas dimensions and pixel
+ * format. Nothing outside this component has to know which one is fitted - a
+ * caller that draws in EINK_RED gets red on the colour panels and black on the
+ * monochrome one.
+ * EINK_YELLOW maps to red on the three-colour panel.
  *
  * The panel rail belongs to this component: eink_init() brings it up,
  * eink_power_off() takes it down, and nothing outside touches it.
@@ -83,8 +90,16 @@ esp_err_t eink_init(const eink_config_t *config);
  * every CONFIG_EINK_FULL_REFRESH_INTERVAL frames so ghosting cannot pile up.
  * `force_full` demands the full waveform - slower and it flashes, but it is the
  * only thing that clears ghosting, so it is what the first frame after a cold
- * start should use. On the four-colour panel every refresh is full and the flag
- * makes no difference. */
+ * start should use.
+ *
+ * The full refresh also happens when the driver cannot do a partial one
+ * correctly:
+ *   - the 1.54" black/white panel: after every eink_init(), because its old
+ *     image lives in controller RAM and dies with the rail.
+ *   - the 2.9" three-colour panel: whenever the red plane differs from the
+ *     glass, because its partial waveform is black/white only. It remembers
+ *     the glass in RTC memory, so partial refreshes do work across deep sleep.
+ *   - the four-colour panel: always, it has no partial mode. */
 esp_err_t eink_refresh(bool force_full);
 
 /* Bring-up patterns. Each answers one question, in the order you want them
@@ -94,7 +109,7 @@ typedef enum {
     EINK_PATTERN_BLACK,    // is black really black - polarity of the pixel bits
     EINK_PATTERN_QUADRANT, // orientation: black top-left quarter inside a 1 px frame
     EINK_PATTERN_CHECKER,  // packing: a wrong row stride shows up as diagonal stripes
-    EINK_PATTERN_COLORS,   // four-colour panel only: white/black/yellow/red bands
+    EINK_PATTERN_COLORS,   // colour panels: white/black/accent bands
 } eink_pattern_t;
 
 /* Draws one of the patterns above, overwriting the canvas, and pushes it with

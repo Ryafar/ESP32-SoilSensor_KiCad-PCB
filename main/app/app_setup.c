@@ -51,6 +51,12 @@ static const char *TAG = "app_setup";
 
 #define SAVED_BIT BIT0
 #define JOINED_BIT BIT1 // a phone joined the access point
+#define STA_UP_BIT BIT2   // joined the configured network and got an address
+#define STA_FAIL_BIT BIT3 // gave up joining it
+
+/* The configured network is tried before the access point is opened. */
+#define STA_CONNECT_TIMEOUT_MS 20000
+#define STA_CONNECT_ATTEMPTS 3
 
 /* What the second screen points at. A QR code of a URL opens the browser from
  * the camera app, which saves typing an address on a phone - and typing it
@@ -135,7 +141,7 @@ static esp_err_t send_escaped(httpd_req_t *req, const char *s)
         at += need;
     }
     buf[at] = '\0';
-    return send(req, buf);
+    return at == 0 ? ESP_OK : send(req, buf);
 }
 
 /* "mqtt://host:1883" -> host, port. The stored form is the URI esp-mqtt takes;
@@ -387,6 +393,8 @@ static esp_err_t send_form(httpd_req_t *req, const app_settings_t *s,
                       (long)((s->interval_s + 59) / 60), 1, 60);
     send_number_input(req, "Send to Home Assistant every n-th measurement", "publish_n",
                       (long)s->publish_every, 1, 12);
+    send_checkbox(req, "Deep sleep between measurements (untick to stay awake, uses much "
+                       "more power)", "deep_sleep", s->deep_sleep);
 
     send(req, "<h2>Hardware</h2>");
     send_number_input(req, "Battery capacity (mAh)", "battery_mah", (long)s->battery_mah, 100,
@@ -522,6 +530,7 @@ static esp_err_t handle_save(httpd_req_t *req)
     candidate.air = get_field(body, "air", value, sizeof(value));
     candidate.screen_climate = get_field(body, "screen_climate", value, sizeof(value));
     candidate.screen_battery_percent = get_field(body, "screen_batt", value, sizeof(value));
+    candidate.deep_sleep = get_field(body, "deep_sleep", value, sizeof(value));
 
     get_field(body, "wifi_ssid", candidate.wifi_ssid, sizeof(candidate.wifi_ssid));
     if (get_field(body, "wifi_pw", value, sizeof(value)) && value[0] != '\0') {
@@ -642,6 +651,27 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
     }
 }
 
+static int s_sta_attempts;
+static char *s_sta_ip;
+static size_t s_sta_ip_len;
+
+static void sta_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
+        esp_wifi_connect();
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        if (++s_sta_attempts < STA_CONNECT_ATTEMPTS) {
+            esp_wifi_connect();
+        } else {
+            xEventGroupSetBits(s_events, STA_FAIL_BIT);
+        }
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        const ip_event_got_ip_t *event = data;
+        snprintf(s_sta_ip, s_sta_ip_len, IPSTR, IP2STR(&event->ip_info.ip));
+        xEventGroupSetBits(s_events, STA_UP_BIT);
+    }
+}
+
 /* Appends `s` with the characters the WiFi QR format reserves - \ ; , : " -
  * backslash-escaped. Neither the SSID nor the generated password contains
  * one today, but the debug password is free text. */
@@ -668,10 +698,91 @@ static void build_wifi_qr(char *out, size_t len, const char *ssid, const char *p
     strlcpy(out + at, ";;", len - at);
 }
 
+/* Joining the configured network instead of opening an access point. Returns
+ * ESP_OK with the address in `ip`, or an error with the radio shut down again
+ * so the access point can take over. */
+static esp_err_t start_station(const char *ssid, const char *password, char *ip, size_t ip_len)
+{
+    ESP_RETURN_ON_ERROR(esp_netif_init(), TAG, "netif init");
+    esp_err_t err = esp_event_loop_create_default();
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        return err;
+    }
+    esp_netif_t *netif = esp_netif_create_default_wifi_sta();
+    ESP_RETURN_ON_FALSE(netif != NULL, ESP_FAIL, TAG, "STA netif");
+
+    s_sta_attempts = 0;
+    xEventGroupClearBits(s_events, STA_UP_BIT | STA_FAIL_BIT);
+    esp_event_handler_instance_t wifi_handler = NULL;
+    esp_event_handler_instance_t ip_handler = NULL;
+    bool wifi_inited = false;
+
+    wifi_init_config_t init_config = WIFI_INIT_CONFIG_DEFAULT();
+    err = esp_wifi_init(&init_config);
+    if (err != ESP_OK) {
+        goto fail;
+    }
+    wifi_inited = true;
+    err = esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, sta_event_handler,
+                                              NULL, &wifi_handler);
+    if (err == ESP_OK) {
+        err = esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
+                                                  sta_event_handler, ip, &ip_handler);
+    }
+    if (err != ESP_OK) {
+        goto fail;
+    }
+
+    wifi_config_t config = {
+        .sta = {
+            .threshold.authmode = password[0] != '\0' ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN,
+        },
+    };
+    strlcpy((char *)config.sta.ssid, ssid, sizeof(config.sta.ssid));
+    strlcpy((char *)config.sta.password, password, sizeof(config.sta.password));
+    s_sta_ip = ip;
+    s_sta_ip_len = ip_len;
+    ip[0] = '\0';
+
+    err = esp_wifi_set_mode(WIFI_MODE_STA);
+    if (err == ESP_OK) {
+        err = esp_wifi_set_config(WIFI_IF_STA, &config);
+    }
+    if (err == ESP_OK) {
+        err = esp_wifi_start();
+    }
+    if (err != ESP_OK) {
+        goto fail;
+    }
+
+    const EventBits_t bits = xEventGroupWaitBits(s_events, STA_UP_BIT | STA_FAIL_BIT, pdFALSE,
+                                                 pdFALSE, pdMS_TO_TICKS(STA_CONNECT_TIMEOUT_MS));
+    if (bits & STA_UP_BIT) {
+        return ESP_OK;
+    }
+    err = ESP_ERR_TIMEOUT;
+
+fail:
+    if (ip_handler != NULL) {
+        esp_event_handler_instance_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP, ip_handler);
+    }
+    if (wifi_handler != NULL) {
+        esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_handler);
+    }
+    esp_wifi_stop();
+    if (wifi_inited) {
+        esp_wifi_deinit();
+    }
+    esp_netif_destroy_default_wifi(netif);
+    return err;
+}
+
 static esp_err_t start_access_point(const char *ssid, const char *password)
 {
     ESP_RETURN_ON_ERROR(esp_netif_init(), TAG, "netif init");
-    ESP_RETURN_ON_ERROR(esp_event_loop_create_default(), TAG, "event loop");
+    const esp_err_t loop_err = esp_event_loop_create_default();
+    ESP_RETURN_ON_FALSE(loop_err == ESP_OK || loop_err == ESP_ERR_INVALID_STATE, loop_err, TAG,
+                        "event loop");
     ESP_RETURN_ON_FALSE(esp_netif_create_default_wifi_ap() != NULL, ESP_FAIL, TAG,
                         "AP netif");
 
@@ -751,7 +862,24 @@ app_setup_result_t app_setup_run(void)
         bootloader_random_disable();
     }
 
-    if (start_access_point(ssid, password) != ESP_OK) {
+    /* A network that is configured and in range wins over the access point:
+     * the page is then served on the home network, at the address the screen
+     * shows. */
+    char sta_ip[16] = "";
+    bool station = false;
+    const app_settings_t *current = app_settings();
+    if (current->wifi_ssid[0] != '\0') {
+        ESP_LOGI(TAG, "trying WiFi \"%s\" before opening the access point", current->wifi_ssid);
+        const esp_err_t sta_err =
+            start_station(current->wifi_ssid, current->wifi_password, sta_ip, sizeof(sta_ip));
+        station = sta_err == ESP_OK;
+        if (!station) {
+            ESP_LOGW(TAG, "could not join \"%s\" (%s) - opening the access point",
+                     current->wifi_ssid, esp_err_to_name(sta_err));
+        }
+    }
+
+    if (!station && start_access_point(ssid, password) != ESP_OK) {
         ESP_LOGE(TAG, "access point did not start");
         return APP_SETUP_FAILED;
     }
@@ -763,21 +891,31 @@ app_setup_result_t app_setup_run(void)
         return APP_SETUP_FAILED;
     }
 
-    /* Printed on purpose: this is the password the screen shows anyone
-     * standing in front of the device, and the log is the fallback when the
-     * panel fails. */
-    ESP_LOGW(TAG, "SETUP MODE: join WiFi \"%s\", password \"%s\", open http://192.168.4.1 "
-                  "- %d min", ssid, password, SESSION_TIMEOUT_MS / 60000);
+    bool url_shown = false;
+    if (station) {
+        char url[40];
+        snprintf(url, sizeof(url), "http://%s/", sta_ip);
+        ESP_LOGW(TAG, "SETUP MODE: on WiFi \"%s\", open %s - %d min", current->wifi_ssid, url,
+                 SESSION_TIMEOUT_MS / 60000);
+        app_display_show_setup(url);
+        url_shown = true;
+    } else {
+        /* Printed on purpose: this is the password the screen shows anyone
+         * standing in front of the device, and the log is the fallback when the
+         * panel fails. */
+        ESP_LOGW(TAG, "SETUP MODE: join WiFi \"%s\", password \"%s\", open http://192.168.4.1 "
+                      "- %d min", ssid, password, SESSION_TIMEOUT_MS / 60000);
 
-    /* Drawn after the access point is up, not before: the refresh takes about
-     * 21 s on the four-colour panel, and someone who already knows the
-     * password should not have to wait for it. A failed screen is logged and
-     * not fatal - the password is in the log, and the session still runs. */
-    // Worst case 161: prefix 13, SSID 17, ";P:" 3, a 63-char password with
-    // every character escaped 126, ";;" 2 - so nothing is ever cut.
-    char qr_text[192];
-    build_wifi_qr(qr_text, sizeof(qr_text), ssid, password);
-    app_display_show_setup(qr_text);
+        /* Drawn after the access point is up, not before: a full-colour refresh
+         * takes many seconds, and someone who already knows the
+         * password should not have to wait for it. A failed screen is logged and
+         * not fatal - the password is in the log, and the session still runs. */
+        // Worst case 161: prefix 13, SSID 17, ";P:" 3, a 63-char password with
+        // every character escaped 126, ";;" 2 - so nothing is ever cut.
+        char qr_text[192];
+        build_wifi_qr(qr_text, sizeof(qr_text), ssid, password);
+        app_display_show_setup(qr_text);
+    }
 
     /* Two screens, one way: the WiFi code until the first phone joins, then
      * the page's URL. Never back - the phone that joined has the network saved
@@ -785,7 +923,6 @@ app_setup_result_t app_setup_run(void)
      * first refresh is not lost: the bit stays set until it is looked at. */
     const TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(SESSION_TIMEOUT_MS);
     bool saved = false;
-    bool url_shown = false;
     for (;;) {
         const TickType_t now = xTaskGetTickCount();
         if ((int32_t)(deadline - now) <= 0) {

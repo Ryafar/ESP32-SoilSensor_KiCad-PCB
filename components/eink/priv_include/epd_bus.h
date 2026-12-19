@@ -1,20 +1,19 @@
 /* Transport for the e-ink panel: SPI, the three control lines and the rail.
  *
- * Private to the eink component. Both panel controllers this project supports
- * - SSD1681 on the black/white
- * module and JD79660 on the 4-colour one - talk the same 4-wire, write-only
- * protocol: pull CS low, D/C selects command or data, clock out bytes, release
- * CS. Only the register contents differ. That shared half lives here so the two
- * controller drivers contain nothing but their own command sequences.
+ * Private to the eink component. All panel controllers this project supports
+ * - SSD1681, SSD1680 and JD79660 - use the same 4-wire, write-only protocol:
+ * pull CS low, D/C selects command or data, clock out bytes, release CS. Only
+ * the register contents differ. That shared half lives here so the controller
+ * drivers contain nothing but their own command sequences.
  *
  * Two decisions worth stating, because both look like accidents otherwise:
  *
- * CS is a plain GPIO, not the SPI peripheral's hardware CS. A frame is 5-10 kB
- * and gets chunked on the way out; with hardware CS the line would deassert
- * between chunks in the middle of a RAM write. The SSD1681 tolerates that (the
+ * CS is a plain GPIO, not the SPI peripheral's hardware CS. A frame plane is
+ * 4-10 kB and gets chunked on the way out; with hardware CS the line would
+ * deassert between chunks in the middle of a RAM write. The SSD1681 tolerates that (the
  * vendor's own code toggles CS around every single byte) but the JD79660's
  * reference driver holds CS for the whole burst, and there is no reason to bet
- * the frame on which of the two is really required.
+ * the frame on which behavior is really required.
  *
  * The SPI bus is installed in epd_bus_power_on() and freed in
  * epd_bus_power_off(), rather than once at init. The rail is behind a load
