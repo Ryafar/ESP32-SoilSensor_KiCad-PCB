@@ -48,14 +48,15 @@ extern "C" {
 #define EINK_CANVAS_TOTAL_BYTES EINK_CANVAS_BYTES
 #endif
 
-/* Semantic colors accepted by all panel variants. On the 2.9" black/white/red
- * panel, yellow maps to red; on black/white, every non-white color maps to
- * black. */
+/* Semantic colors accepted by all panel variants. Gray is dithered black and
+ * white. On the 2.9" black/white/red panel, yellow maps to red; on black/white,
+ * red and yellow map to black. */
 typedef enum {
     EINK_BLACK = 0,
     EINK_WHITE = 1,
     EINK_YELLOW = 2,
     EINK_RED = 3,
+    EINK_GRAY = 4,
 } eink_color_t;
 
 /* The colour used for anything that should stand out - a low battery or a

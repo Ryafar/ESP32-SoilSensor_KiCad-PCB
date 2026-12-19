@@ -48,6 +48,9 @@ static inline bool in_bounds(int x, int y)
 /* The one place the selected panel formats differ. */
 static inline void write_pixel(int x, int y, eink_color_t color)
 {
+    if (color == EINK_GRAY) {
+        color = ((x + y) & 1) == 0 ? EINK_BLACK : EINK_WHITE;
+    }
 #if EINK_PANEL_SSD1680_BWR
     const int index = y * EINK_CANVAS_ROW_BYTES + (x >> 3);
     const uint8_t mask = (uint8_t)(0x80u >> (x & 7));
@@ -136,6 +139,10 @@ const uint8_t *eink_canvas_red_frame(void)
 void eink_canvas_clear(eink_color_t color)
 {
     if (s_frame == NULL) {
+        return;
+    }
+    if (color == EINK_GRAY) {
+        eink_canvas_fill_rect(0, 0, EINK_CANVAS_WIDTH, EINK_CANVAS_HEIGHT, color);
         return;
     }
 #if EINK_PANEL_SSD1680_BWR

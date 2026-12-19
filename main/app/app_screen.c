@@ -189,10 +189,7 @@ static void draw_battery(int x, int y, int percent, bool charging, eink_color_t 
     }
 
     if (charging) {
-        /* A bolt across the icon. Drawn in the accent colour so it stays
-         * visible over the fill on the four-colour panel; on the black/white
-         * one the fill is what it is drawn over, which is why it gets a white
-         * outline stroke first. */
+        /* The white outline keeps the bolt visible over the battery fill. */
         const int cx = x + BATTERY_W / 2;
         const int top = y + 2;
         const int bottom = y + BATTERY_H - 2;
@@ -258,10 +255,10 @@ static void draw_thermometer(int x, int y, bool in_ground)
     const int cx = x + ROW_ICON_W / 2;
     const int bulb_r = 5;
     const int bulb_cy = y + ROW_DIGIT_H - bulb_r;
-    eink_canvas_fill_rect(cx - 2, y, 4, ROW_DIGIT_H - bulb_r, EINK_BLACK);
-    eink_canvas_disc(cx, bulb_cy, bulb_r, EINK_BLACK);
+    eink_canvas_fill_rect(cx - 2, y, 4, ROW_DIGIT_H - bulb_r, EINK_GRAY);
+    eink_canvas_disc(cx, bulb_cy, bulb_r, EINK_GRAY);
     if (in_ground) {
-        eink_canvas_fill_rect(x - 1, y + ROW_DIGIT_H / 2, ROW_ICON_W + 2, 2, EINK_BLACK);
+        eink_canvas_fill_rect(x - 1, y + ROW_DIGIT_H / 2, ROW_ICON_W + 2, 2, EINK_GRAY);
     }
 }
 
@@ -276,7 +273,7 @@ static void draw_row_icon(int x, int y, row_icon_t icon)
         break;
     case ICON_HUMIDITY:
         /* The same drop as the header, small: humidity is water in the air. */
-        draw_drop(x + ROW_ICON_W / 2, y + ROW_DIGIT_H - 6, 5, EINK_BLACK);
+        draw_drop(x + ROW_ICON_W / 2, y + ROW_DIGIT_H - 6, 5, EINK_GRAY);
         break;
     }
 }
@@ -377,11 +374,8 @@ void app_screen_draw(const app_sample_t *sample, bool battery_low)
 
     eink_canvas_clear(EINK_WHITE);
 
-    /* The drop stays black: it is the label for the reading, not part of it.
-     * Colouring both the icon and the number would leave nothing to compare
-     * the colour against. */
     const eink_color_t battery_color = battery_low ? EINK_ACCENT : EINK_BLACK;
-    draw_drop(DROP_CX, DROP_CY, DROP_RADIUS, EINK_BLACK);
+    draw_drop(DROP_CX, DROP_CY, DROP_RADIUS, EINK_GRAY);
     const app_settings_t *settings = app_settings();
     const int battery_pct = app_battery_percent(sample->battery_mv, settings->battery_empty_mv,
                                                  settings->battery_full_mv);
@@ -403,14 +397,14 @@ void app_screen_draw(const app_sample_t *sample, bool battery_low)
     const int block_w = number_w + l->percent_gap + l->percent_w;
     const int block_x = (EINK_CANVAS_WIDTH - block_w) / 2;
 
-    /* Number and bar share the colour, so the reading says "water me" from
-     * across the room without anyone reading the digits. */
+    /* Keep text black or red; the bar also shows the yellow warning level. */
     const eink_color_t value_color = moisture_color(sample->soil_percent);
+    const eink_color_t text_color = value_color == EINK_YELLOW ? EINK_BLACK : value_color;
 
     eink_canvas_number(block_x, l->value_y, l->digit_w, l->digit_h, l->stroke, l->gap,
-                       sample->soil_percent, value_color);
+                       sample->soil_percent, text_color);
     eink_canvas_percent(block_x + number_w + l->percent_gap, l->value_y, l->percent_w,
-                        l->percent_h, l->percent_stroke, value_color);
+                        l->percent_h, l->percent_stroke, text_color);
 
     /* An empty outline for "no reading" rather than a bar at zero, which would
      * claim bone-dry soil the sensor never measured. */
@@ -474,7 +468,7 @@ static const setup_glyph_t SETUP_GLYPHS[] = {
     {'T', {15, 2, 2, 2, 2, 2, 2}},
 };
 
-static void draw_setup_text(const char *text, int y, eink_color_t color, bool dither)
+static void draw_setup_text(const char *text, int y, eink_color_t color)
 {
     const int width = (int)strlen(text) * SETUP_FONT_ADVANCE - SETUP_FONT_SCALE;
     int x = (EINK_CANVAS_WIDTH - width) / 2;
@@ -492,9 +486,7 @@ static void draw_setup_text(const char *text, int y, eink_color_t color, bool di
                         for (int dx = 0; dx < SETUP_FONT_SCALE; dx++) {
                             const int px = x + col * SETUP_FONT_SCALE + dx;
                             const int py = y + row * SETUP_FONT_SCALE + dy;
-                            if (!dither || ((px + py) & 1) == 0) {
-                                eink_canvas_pixel(px, py, color);
-                            }
+                            eink_canvas_pixel(px, py, color);
                         }
                     }
                 }
@@ -553,7 +545,7 @@ esp_err_t app_screen_draw_setup(const char *qr_text, const char *ip)
     if (!drawn) {
         return ESP_ERR_INVALID_SIZE;
     }
-    draw_setup_text(ip, EINK_CANVAS_HEIGHT - 32, EINK_ACCENT, false);
-    draw_setup_text("PRESS K2 TO CANCEL", EINK_CANVAS_HEIGHT - 16, EINK_BLACK, true);
+    draw_setup_text(ip, EINK_CANVAS_HEIGHT - 32, EINK_ACCENT);
+    draw_setup_text("PRESS K2 TO CANCEL", EINK_CANVAS_HEIGHT - 16, EINK_GRAY);
     return ESP_OK;
 }

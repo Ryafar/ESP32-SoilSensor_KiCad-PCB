@@ -394,16 +394,20 @@ other way round shows up as a missing percentage instead of a plausible wrong
 one.
 
 Two further thresholds drive what the screen looks like, in `config.h`:
-`SOIL_WARN_PERCENT` (40 %) turns the reading yellow, `SOIL_ALERT_PERCENT`
-(20 %) turns it red. They are about the plant, so the display component only
-ever sees "ok / warn / alert" and decides what that looks like - the same split
-as the status LED. Both inherit the calibration's uncertainty: while the wet
+`SOIL_WARN_PERCENT` (40 %) turns the bar yellow, `SOIL_ALERT_PERCENT`
+(20 %) turns the reading and bar red. They are about the plant, so the display
+component only ever sees "ok / warn / alert" and decides what that looks like -
+the same split as the status LED. Both inherit the calibration's uncertainty: while the wet
 point is a placeholder, so is the meaning of "20 %". A failed reading is drawn
 neutral, never as an alert nobody can act on.
 
 Between them the mapping is linear and clamped to 0–100 %. That is not
 physically exact, but the number is a gardening aid, not an instrument reading,
 and a two-point line is honest about what it is.
+
+The moisture and climate icons are grey, using a black-and-white dither because
+the panels have no native grey. The battery icon and numeric text are black, or
+red for an alert; the charging bolt uses the accent colour.
 
 Calibration values are read from NVS at boot with the compiled-in defaults as a
 fallback, so a device with an empty NVS still works and reports plausible
