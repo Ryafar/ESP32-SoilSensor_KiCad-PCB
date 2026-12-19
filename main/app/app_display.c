@@ -101,6 +101,10 @@ static bool climate_differs(const shown_state_t *a, const shown_state_t *b)
 
 static bool differs(const shown_state_t *a, const shown_state_t *b)
 {
+    if (a->battery_low || b->battery_low) {
+        return a->battery_low != b->battery_low;
+    }
+
     /* A reading appearing or disappearing is always worth a redraw: dashes and
      * a number are not a small difference. */
     if ((a->soil_percent < 0) != (b->soil_percent < 0)) {
@@ -202,7 +206,7 @@ void app_display_update(const app_sample_t *sample, bool battery_low)
      * what is on the glass, and a partial refresh on top of an unknown image
      * keeps whatever ghost was there. After that the component decides,
      * promoting to a full refresh on its own schedule. */
-    err = eink_refresh(!s_have_frame);
+    err = eink_refresh(battery_low || !s_have_frame);
     const int64_t elapsed_ms = (esp_timer_get_time() - started_us) / 1000;
 
     if (err == ESP_OK) {

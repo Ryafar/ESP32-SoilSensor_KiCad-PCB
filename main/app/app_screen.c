@@ -366,6 +366,37 @@ static void draw_climate_row(const app_sample_t *sample)
     }
 }
 
+static void draw_empty_battery_skull(void)
+{
+    const int short_side = EINK_CANVAS_WIDTH < EINK_CANVAS_HEIGHT
+                               ? EINK_CANVAS_WIDTH : EINK_CANVAS_HEIGHT;
+    const int radius = short_side / 4;
+    const int cx = EINK_CANVAS_WIDTH / 2;
+    const int cy = EINK_CANVAS_HEIGHT / 2 - radius / 4;
+#if EINK_PANEL_SSD1681_BW
+    const eink_color_t detail_color = EINK_WHITE;
+#else
+    const eink_color_t detail_color = EINK_BLACK;
+#endif
+
+    eink_canvas_disc(cx, cy, radius, EINK_ACCENT);
+    eink_canvas_fill_rect(cx - 2 * radius / 3, cy + radius / 2,
+                          4 * radius / 3, 5 * radius / 6, EINK_ACCENT);
+    eink_canvas_disc(cx - radius / 2, cy - radius / 10, radius / 5, detail_color);
+    eink_canvas_disc(cx + radius / 2, cy - radius / 10, radius / 5, detail_color);
+    for (int row = 0; row < radius / 4; row++) {
+        eink_canvas_fill_rect(cx - row / 2, cy + radius / 5 + row, row + 1, 1, detail_color);
+    }
+    const int mouth_y = cy + 4 * radius / 5;
+    eink_canvas_fill_rect(cx - radius / 2, mouth_y, radius, radius / 5, detail_color);
+    for (int tooth = -1; tooth <= 1; tooth++) {
+        eink_canvas_fill_rect(cx + tooth * radius / 4, mouth_y, radius / 20 + 1,
+                              radius / 5, EINK_ACCENT);
+    }
+    eink_canvas_rect(0, 0, EINK_CANVAS_WIDTH, EINK_CANVAS_HEIGHT, ALERT_FRAME_THICKNESS,
+                     EINK_ACCENT);
+}
+
 void app_screen_draw(const app_sample_t *sample, bool battery_low)
 {
     if (sample == NULL) {
@@ -373,15 +404,18 @@ void app_screen_draw(const app_sample_t *sample, bool battery_low)
     }
 
     eink_canvas_clear(EINK_WHITE);
+    if (battery_low) {
+        draw_empty_battery_skull();
+        return;
+    }
 
-    const eink_color_t battery_color = battery_low ? EINK_ACCENT : EINK_BLACK;
     draw_drop(DROP_CX, DROP_CY, DROP_RADIUS, EINK_GRAY);
     const app_settings_t *settings = app_settings();
     const int battery_pct = app_battery_percent(sample->battery_mv, settings->battery_empty_mv,
                                                  settings->battery_full_mv);
-    draw_battery(BATTERY_X, BATTERY_Y, battery_pct, sample->charging, battery_color);
+    draw_battery(BATTERY_X, BATTERY_Y, battery_pct, sample->charging, EINK_BLACK);
     if (settings->screen_battery_percent) {
-        draw_battery_percent(battery_pct, battery_color);
+        draw_battery_percent(battery_pct, EINK_BLACK);
     }
 
     /* The climate row only when it would show something: switched off in the
@@ -412,11 +446,6 @@ void app_screen_draw(const app_sample_t *sample, bool battery_low)
 
     if (climate_row) {
         draw_climate_row(sample);
-    }
-
-    if (battery_low) {
-        eink_canvas_rect(0, 0, EINK_CANVAS_WIDTH, EINK_CANVAS_HEIGHT, ALERT_FRAME_THICKNESS,
-                         EINK_ACCENT);
     }
 }
 

@@ -56,18 +56,23 @@ int main(void)
         .air_rh_centi_pct = 4500,
     };
     app_screen_draw(&sample, true);
+    CHECK(pixel(100, 50) == EINK_RED);   // skull
+    CHECK(pixel(75, 83) == EINK_BLACK);  // eye socket
+    CHECK(pixel(125, 83) == EINK_BLACK); // other eye socket
+    CHECK(pixel(95, 128) == EINK_BLACK); // mouth
+    CHECK(pixel(0, 0) == EINK_RED);      // low-battery border
 
+    app_screen_draw(&sample, false);
     CHECK(gray_icon(12, 10, 23, 34));   // header drop
-    CHECK(pixel(141, 10) == EINK_RED);  // low-battery outline
-    CHECK(pixel(145, 15) == EINK_RED);  // low-battery fill
+    CHECK(pixel(141, 10) == EINK_BLACK); // battery outline
+    CHECK(pixel(145, 15) == EINK_BLACK); // battery fill
     CHECK(pixel(170, 12) == EINK_RED);  // charging bolt
     CHECK(gray_icon(8, 156, 14, 28));   // soil thermometer
     CHECK(gray_icon(70, 156, 12, 28));  // air thermometer
     CHECK(gray_icon(130, 168, 12, 16)); // humidity drop
     CHECK(pixel(72, 60) == EINK_RED);   // moisture value
-    CHECK(pixel(101, 12) == EINK_RED);  // battery percentage
+    CHECK(pixel(101, 12) == EINK_BLACK); // battery percentage
     CHECK(pixel(25, 156) == EINK_BLACK); // climate value
-    CHECK(pixel(0, 0) == EINK_RED);     // low-battery border
 
     sample.soil_percent = 60;
     app_screen_draw(&sample, false);

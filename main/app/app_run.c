@@ -484,6 +484,34 @@ static bool is_reporting_cycle(uint32_t sequence)
     return sequence == 1 || sequence % app_settings()->publish_every == 0;
 }
 
+#if APP_ENABLE_NETWORK
+static void stop_network(void)
+{
+    const esp_err_t err = app_net_stop();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "network shutdown failed: %s", esp_err_to_name(err));
+    }
+}
+
+static void report_empty_battery(void)
+{
+    if (!app_settings_use_network()) {
+        return;
+    }
+    const esp_err_t start_err = app_net_start();
+    if (start_err == ESP_OK) {
+        const esp_err_t err = app_net_publish_status(APP_DEVICE_STATUS_BATTERY_EMPTY);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "empty battery status not delivered: %s", esp_err_to_name(err));
+        }
+    } else {
+        ESP_LOGW(TAG, "network unavailable for empty battery status: %s",
+                 esp_err_to_name(start_err));
+    }
+    stop_network();
+}
+#endif
+
 static cycle_decision_t decide(const battery_reading_t *battery, bool battery_valid,
                                bool usb_present)
 {
@@ -622,10 +650,13 @@ static void measure_once(void)
     if (decision == CYCLE_LOW_BATTERY) {
         show_status(RGB_STATUS_BATTERY_LOW);
 
+#if APP_ENABLE_NETWORK
+        report_empty_battery();
+#endif
         /* The screen goes up before ship mode, not after: ship mode opens the
          * BATFET and there is no "after" (product design Â§2). Whatever is on
          * the glass when the rail dies is what someone finds days later, so it
-         * has to be the low-battery frame.
+         * has to be the low-battery skull.
          *
          * It is also the most expensive thing this branch does - 21 s with the
          * panel rail up, on a cell that is already at the threshold. Worth it
@@ -667,6 +698,19 @@ static void measure_once(void)
             ESP_LOGW(TAG, "network not up (%s) - samples stay buffered",
                      esp_err_to_name(start_err));
         } else {
+            app_device_status_t status = APP_DEVICE_STATUS_OK;
+            if (!battery_valid) {
+                status = APP_DEVICE_STATUS_BATTERY_UNKNOWN;
+            } else if (sample.charging) {
+                status = APP_DEVICE_STATUS_CHARGING;
+            } else if (decision == CYCLE_CHARGE_WAIT) {
+                status = APP_DEVICE_STATUS_BATTERY_LOW;
+            }
+            const esp_err_t status_err = app_net_publish_status(status);
+            if (status_err != ESP_OK) {
+                ESP_LOGW(TAG, "device status not delivered: %s", esp_err_to_name(status_err));
+            }
+
             /* Static because the main task's stack cannot hold this bundle. */
             static app_sample_t bundle[APP_BUFFER_SLOTS];
             size_t count = 0;
@@ -675,7 +719,8 @@ static void measure_once(void)
                 bundle[count++] = *sample_at;
             }
 
-            const esp_err_t err = app_net_publish(bundle, count);
+            const esp_err_t err = status_err == ESP_ERR_INVALID_STATE
+                                      ? status_err : app_net_publish(bundle, count);
             if (err == ESP_OK) {
                 /* Failed publishes leave the samples for the next cycle. */
                 app_buffer_clear();
@@ -685,10 +730,7 @@ static void measure_once(void)
             }
         }
 
-        const esp_err_t stop_err = app_net_stop();
-        if (stop_err != ESP_OK) {
-            ESP_LOGW(TAG, "network shutdown failed: %s", esp_err_to_name(stop_err));
-        }
+        stop_network();
     }
 #endif
 

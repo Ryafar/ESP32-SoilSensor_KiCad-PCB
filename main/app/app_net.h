@@ -18,6 +18,14 @@
 
 #include "app_sample.h"
 
+typedef enum {
+    APP_DEVICE_STATUS_OK,
+    APP_DEVICE_STATUS_CHARGING,
+    APP_DEVICE_STATUS_BATTERY_LOW,
+    APP_DEVICE_STATUS_BATTERY_EMPTY,
+    APP_DEVICE_STATUS_BATTERY_UNKNOWN,
+} app_device_status_t;
+
 /* Starts the station interface and MQTT client and waits for an IP address.
  * The MQTT client is still started if association times out. Call
  * app_net_stop() after every attempt, including a failed start. */
@@ -26,6 +34,10 @@ esp_err_t app_net_start(void);
 /* True once MQTT is connected. Publishing before that is not an error, it just
  * does nothing. */
 bool app_net_is_connected(void);
+
+/* Publishes the last known device status retained, including the Home
+ * Assistant discovery entity. Waits for the broker's acknowledgement. */
+esp_err_t app_net_publish_status(app_device_status_t status);
 
 /* Publishes one bundle: `samples` oldest first, `count` of them, the newest
  * becoming the entity state and the whole set riding along as a JSON attribute

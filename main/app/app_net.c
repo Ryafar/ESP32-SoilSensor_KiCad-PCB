@@ -13,6 +13,8 @@
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
 #include "mqtt_client.h"
 
 #include "app_battery.h"
@@ -38,8 +40,8 @@ static const char *TAG = "app_net";
 #define MQTT_CONNECT_TIMEOUT_MS 10000
 
 #define GOT_IP_BIT BIT0
-#define PUBLISHED_BIT BIT1
 #define CONNECTED_BIT BIT2
+#define PUBLISH_ACK_QUEUE_LENGTH 32
 
 /* Home Assistant's default discovery prefix. */
 #define DISCOVERY_PREFIX "homeassistant"
@@ -89,6 +91,7 @@ static const char *optional_credential(const char *s)
 #define MQTT_BUFFER_LEN (STATE_PAYLOAD_LEN + 512)
 
 static EventGroupHandle_t s_events;
+static QueueHandle_t s_publish_acks;
 static esp_mqtt_client_handle_t s_mqtt;
 static bool s_mqtt_connected;
 /* Survives deep sleep: the discovery configuration is retained on the broker,
@@ -114,13 +117,13 @@ static bool s_mqtt_started;
  * over one set of entities. */
 static char s_device_id[24];
 static char s_topic_state[TOPIC_LEN];
+static char s_topic_status[TOPIC_LEN];
 
 /* See the note on STATE_PAYLOAD_LEN: these are static so they cannot overflow
  * the caller's stack. */
 static char s_payload[STATE_PAYLOAD_LEN];
 static char s_discovery_payload[DISCOVERY_PAYLOAD_LEN];
 static char s_discovery_topic[TOPIC_LEN];
-static int s_pending_msg_id = -1;
 
 static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
@@ -172,11 +175,8 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         xEventGroupSetBits(s_events, CONNECTED_BIT);
         break;
     case MQTT_EVENT_PUBLISHED:
-        /* The broker has the message. Only the state publish is waited on, and
-         * MQTT delivers in order on one connection, so an acknowledged state
-         * message means the discovery publishes ahead of it arrived too. */
-        if (event->msg_id == s_pending_msg_id) {
-            xEventGroupSetBits(s_events, PUBLISHED_BIT);
+        if (xQueueSend(s_publish_acks, &event->msg_id, 0) != pdTRUE) {
+            ESP_LOGW(TAG, "publish acknowledgement queue is full");
         }
         break;
     case MQTT_EVENT_DISCONNECTED:
@@ -214,6 +214,7 @@ static void build_identity(void)
     snprintf(s_device_id, sizeof(s_device_id), "soilsensor_%02x%02x%02x", mac[3],
              mac[4], mac[5]);
     snprintf(s_topic_state, sizeof(s_topic_state), "soilsensor/%s/state", s_device_id);
+    snprintf(s_topic_status, sizeof(s_topic_status), "soilsensor/%s/status", s_device_id);
     ESP_LOGI(TAG, "device id %s, state topic %s", s_device_id, s_topic_state);
 }
 
@@ -269,7 +270,7 @@ static esp_err_t start_wifi(void)
     ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_STA, &wifi_config), TAG,
                         "set config failed");
     s_wifi_attempts = 0;
-    xEventGroupClearBits(s_events, GOT_IP_BIT | CONNECTED_BIT | PUBLISHED_BIT);
+    xEventGroupClearBits(s_events, GOT_IP_BIT | CONNECTED_BIT);
     s_wifi_started = true;
     const esp_err_t err = esp_wifi_start();
     if (err != ESP_OK) {
@@ -348,6 +349,35 @@ static esp_err_t publish_discovery_entity(const char *object_id, const char *com
     return ESP_OK;
 }
 
+static esp_err_t publish_status_discovery(void)
+{
+    snprintf(s_discovery_topic, TOPIC_LEN, "%s/sensor/%s/device_status/config",
+             DISCOVERY_PREFIX, s_device_id);
+    const int written = snprintf(s_discovery_payload, DISCOVERY_PAYLOAD_LEN,
+        "{"
+        "\"name\":\"Device status\","
+        "\"unique_id\":\"%s_device_status\","
+        "\"state_topic\":\"%s\","
+        "\"device_class\":\"enum\","
+        "\"options\":[\"ok\",\"charging\",\"battery_low\",\"battery_empty\","
+                    "\"battery_unknown\"],"
+        "\"entity_category\":\"diagnostic\","
+        "\"device\":{"
+        "\"identifiers\":[\"%s\"],"
+        "\"name\":\"%s\","
+        "\"model\":\"SoilSensor rev0.1.0\","
+        "\"manufacturer\":\"Ryafar\""
+        "}"
+        "}",
+        s_device_id, s_topic_status, s_device_id, app_settings()->device_name);
+    ESP_RETURN_ON_FALSE(written > 0 && written < DISCOVERY_PAYLOAD_LEN, ESP_ERR_NO_MEM, TAG,
+                        "device status discovery payload does not fit");
+    const int id = esp_mqtt_client_publish(s_mqtt, s_discovery_topic, s_discovery_payload,
+                                           written, 1, 1);
+    ESP_RETURN_ON_FALSE(id >= 0, ESP_FAIL, TAG, "device status discovery publish failed");
+    return ESP_OK;
+}
+
 /* A switched-off sensor's entity is deleted, not left behind: an empty
  * retained message on its config topic is how Home Assistant is told to
  * remove it. Sent on every cold boot like the rest of discovery, so switching
@@ -410,6 +440,7 @@ static esp_err_t publish_optional_discovery(void)
 
 static esp_err_t publish_discovery(void)
 {
+    ESP_RETURN_ON_ERROR(publish_status_discovery(), TAG, "device status discovery");
     ESP_RETURN_ON_ERROR(publish_optional_discovery(), TAG, "optional sensors");
 
     ESP_RETURN_ON_ERROR(publish_discovery_entity(
@@ -486,6 +517,11 @@ esp_err_t app_net_start(void)
     if (s_events == NULL) {
         s_events = xEventGroupCreate();
         ESP_RETURN_ON_FALSE(s_events != NULL, ESP_ERR_NO_MEM, TAG, "event group failed");
+    }
+    if (s_publish_acks == NULL) {
+        s_publish_acks = xQueueCreate(PUBLISH_ACK_QUEUE_LENGTH, sizeof(int));
+        ESP_RETURN_ON_FALSE(s_publish_acks != NULL, ESP_ERR_NO_MEM, TAG,
+                            "publish acknowledgement queue failed");
     }
 
     ESP_RETURN_ON_ERROR(start_wifi(), TAG, "wifi startup failed");
@@ -605,23 +641,93 @@ static int append_sample(char *out, size_t room, const app_sample_t *sample, uin
     return at;
 }
 
-esp_err_t app_net_publish(const app_sample_t *samples, size_t count)
+static esp_err_t wait_for_broker(void)
 {
-    ESP_RETURN_ON_FALSE(samples != NULL && count > 0, ESP_ERR_INVALID_ARG, TAG,
-                        "nothing to publish");
-
+    ESP_RETURN_ON_FALSE(s_mqtt != NULL && s_events != NULL && s_publish_acks != NULL,
+                        ESP_ERR_INVALID_STATE, TAG, "MQTT client is not started");
     if (!s_mqtt_connected) {
-        /* The client connects in the background; wait for it before publishing. */
         ESP_LOGI(TAG, "waiting up to %d ms for the broker", MQTT_CONNECT_TIMEOUT_MS);
         const EventBits_t bits = xEventGroupWaitBits(s_events, CONNECTED_BIT, pdFALSE,
                                                      pdTRUE,
                                                      pdMS_TO_TICKS(MQTT_CONNECT_TIMEOUT_MS));
         if ((bits & CONNECTED_BIT) == 0) {
-            ESP_LOGW(TAG, "no broker connection, %u samples stay buffered",
-                     (unsigned)count);
+            ESP_LOGW(TAG, "no broker connection");
             return ESP_ERR_INVALID_STATE;
         }
     }
+    return ESP_OK;
+}
+
+static esp_err_t publish_confirmed(const char *topic, const char *payload, int length,
+                                   bool retain)
+{
+    int acknowledged_id;
+    while (xQueueReceive(s_publish_acks, &acknowledged_id, 0) == pdTRUE) {
+    }
+
+    const int id = esp_mqtt_client_publish(s_mqtt, topic, payload, length, 1, retain);
+    ESP_RETURN_ON_FALSE(id >= 0, ESP_FAIL, TAG, "publish to %s failed", topic);
+
+    const TickType_t started = xTaskGetTickCount();
+    const TickType_t timeout = pdMS_TO_TICKS(PUBLISH_ACK_TIMEOUT_MS);
+    for (;;) {
+        const TickType_t elapsed = xTaskGetTickCount() - started;
+        if (elapsed >= timeout ||
+            xQueueReceive(s_publish_acks, &acknowledged_id, timeout - elapsed) != pdTRUE) {
+            ESP_LOGW(TAG, "no PUBACK for %s within %d ms", topic, PUBLISH_ACK_TIMEOUT_MS);
+            return ESP_ERR_TIMEOUT;
+        }
+        if (acknowledged_id == id) {
+            return ESP_OK;
+        }
+    }
+}
+
+esp_err_t app_net_publish_status(app_device_status_t status)
+{
+    const char *value;
+    switch (status) {
+    case APP_DEVICE_STATUS_OK:
+        value = "ok";
+        break;
+    case APP_DEVICE_STATUS_CHARGING:
+        value = "charging";
+        break;
+    case APP_DEVICE_STATUS_BATTERY_LOW:
+        value = "battery_low";
+        break;
+    case APP_DEVICE_STATUS_BATTERY_EMPTY:
+        value = "battery_empty";
+        break;
+    case APP_DEVICE_STATUS_BATTERY_UNKNOWN:
+        value = "battery_unknown";
+        break;
+    default:
+        ESP_LOGE(TAG, "invalid device status %d", (int)status);
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    ESP_RETURN_ON_ERROR(wait_for_broker(), TAG, "device status not published");
+    /* Publish the status first, even if discovery cannot be completed. */
+    ESP_RETURN_ON_ERROR(publish_confirmed(s_topic_status, value, 0, true), TAG,
+                        "device status publish failed");
+    if (!s_discovery_sent) {
+        ESP_RETURN_ON_ERROR(publish_discovery(), TAG, "discovery failed");
+        /* A second acknowledgement confirms the preceding discovery messages. */
+        ESP_RETURN_ON_ERROR(publish_confirmed(s_topic_status, value, 0, true), TAG,
+                            "device status confirmation failed");
+        s_discovery_sent = true;
+    }
+    ESP_LOGI(TAG, "published device status: %s", value);
+    return ESP_OK;
+}
+
+esp_err_t app_net_publish(const app_sample_t *samples, size_t count)
+{
+    ESP_RETURN_ON_FALSE(samples != NULL && count > 0, ESP_ERR_INVALID_ARG, TAG,
+                        "nothing to publish");
+
+    ESP_RETURN_ON_ERROR(wait_for_broker(), TAG, "samples stay buffered");
 
     if (!s_discovery_sent) {
         /* Once per boot that was not a deep-sleep wake, and before the first
@@ -691,24 +797,9 @@ esp_err_t app_net_publish(const app_sample_t *samples, size_t count)
     at += snprintf(payload + at, STATE_PAYLOAD_LEN - at, "]}");
     ESP_RETURN_ON_FALSE(at < STATE_PAYLOAD_LEN, ESP_ERR_NO_MEM, TAG, "payload overflow");
 
-    /* QoS 1, not retained: a soil reading that is an hour old is not worth
-     * handing to the next subscriber as if it were current. */
-    xEventGroupClearBits(s_events, PUBLISHED_BIT);
-    const int id = esp_mqtt_client_publish(s_mqtt, s_topic_state, payload, at, 1, 0);
-    ESP_RETURN_ON_FALSE(id >= 0, ESP_FAIL, TAG, "state publish failed");
-    s_pending_msg_id = id;
-
-    /* Publishing only queues the message. Returning here would let the caller
-     * clear the buffer and go to sleep with the payload still in the client,
-     * and the samples would be gone - so wait for the PUBACK. */
-    const EventBits_t bits = xEventGroupWaitBits(s_events, PUBLISHED_BIT, pdTRUE, pdTRUE,
-                                                 pdMS_TO_TICKS(PUBLISH_ACK_TIMEOUT_MS));
-    s_pending_msg_id = -1;
-    if ((bits & PUBLISHED_BIT) == 0) {
-        ESP_LOGW(TAG, "no PUBACK within %d ms - %u samples stay buffered",
-                 PUBLISH_ACK_TIMEOUT_MS, (unsigned)count);
-        return ESP_ERR_TIMEOUT;
-    }
+    /* Samples are not retained, unlike the last known device status. */
+    ESP_RETURN_ON_ERROR(publish_confirmed(s_topic_state, payload, at, false), TAG,
+                        "state publish failed; %u samples stay buffered", (unsigned)count);
 
     /* The state PUBACK follows the queued discovery publishes on the connection. */
     s_discovery_sent = true;

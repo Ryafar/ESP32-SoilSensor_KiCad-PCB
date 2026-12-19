@@ -121,7 +121,8 @@ WAKE (RTC timer)  or  K3 / charger event (/INT on GPIO2)
   ├─ read VBAT through the divider, read VIN_PGOOD
   │
   ├── VBAT < 3.3 V  and  no USB ───────────► LOW BATTERY  (§3.2)
-  │        ├─ e-ink: "battery empty", full refresh
+  │        ├─ try to publish retained MQTT status "battery_empty"
+  │        ├─ e-ink: red/black skull, full refresh
   │        ├─ e-ink to sleep, panel rail down
   │        └─ I2C write: ship mode      ◄── the last instruction that executes
   │
@@ -291,8 +292,24 @@ configured by hand:
 * soil moisture (%), and the probe voltage it is derived from
 * battery voltage (V) and estimated battery level (%)
 * charging state
+* last known device status, as a diagnostic
 * signal strength, as a diagnostic
 * soil temperature, air temperature, air humidity, if switched on (§6.3)
+
+The diagnostic entity uses the retained topic `soilsensor/<device-id>/status`,
+without an expiry, so its last received value remains visible after shutdown:
+`ok`, `charging`, `battery_low`, `battery_empty`, or `battery_unknown`.
+`battery_low` means USB is present, the cell is below the recovery threshold,
+and the charger is not reporting charging; `battery_unknown` means the battery
+reading failed. Before ship mode the device attempts to publish `battery_empty`
+with QoS 1, then displays the skull and disconnects the battery even if
+publishing fails. After power is restored, the first normal reporting cycle
+replaces that retained value. A retained value is the **last known status**, not
+proof the device is currently online or that ship mode succeeded. If WiFi,
+MQTT, or the battery fails before delivery, Home Assistant cannot receive the
+shutdown status; offline mode cannot send it. Survival across a broker restart
+also requires broker persistence. On a monochrome display the skull is black
+and white.
 
 ### 6.2 What a bundle looks like, and the limitation
 
