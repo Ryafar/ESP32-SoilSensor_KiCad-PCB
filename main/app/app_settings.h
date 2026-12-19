@@ -65,7 +65,7 @@ typedef struct {
 
     /* Screen. */
     bool screen_climate;   // climate row under the moisture bar
-    bool screen_battery_percent; // number beside the battery icon
+    bool screen_battery_runtime; // estimated remaining time beside the battery icon
 
     /* Status LED. */
     uint32_t led_mode;       // app_led_mode_t

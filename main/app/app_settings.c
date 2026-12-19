@@ -218,8 +218,8 @@ void app_settings_load(void)
     const char *src_air = load_bool(nvs, have_nvs, KEY_AIR, &s->air, DEFAULT_SENSOR_AIR);
     const char *src_screen = load_bool(nvs, have_nvs, KEY_SCREEN_CLIM, &s->screen_climate,
                                        DEFAULT_SCREEN_CLIMATE);
-    const char *src_batt = load_bool(nvs, have_nvs, KEY_SCREEN_BATT, &s->screen_battery_percent,
-                                     DEFAULT_SCREEN_BATTERY_PERCENT);
+    const char *src_batt = load_bool(nvs, have_nvs, KEY_SCREEN_BATT, &s->screen_battery_runtime,
+                                     DEFAULT_SCREEN_BATTERY_RUNTIME);
     load_u32(nvs, have_nvs, KEY_LED_MODE, &s->led_mode,
              DEFAULT_LED_MODE, APP_LED_OFF, APP_LED_ALL);
     load_u32(nvs, have_nvs, KEY_LED_BRIGHT, &s->led_brightness,
@@ -284,10 +284,10 @@ void app_settings_load(void)
                  set_or_empty(s->mqtt_password), src_mqtt_pw);
     }
     ESP_LOGI(TAG, "name \"%s\" (%s) | soil temperature %s (%s), air %s (%s) | "
-                  "screen: climate %s (%s), battery %% %s (%s)",
+                  "screen: climate %s (%s), battery runtime %s (%s)",
              s->device_name, src_name, s->soil_temperature ? "on" : "off", src_soil_t,
              s->air ? "on" : "off", src_air, s->screen_climate ? "on" : "off", src_screen,
-             s->screen_battery_percent ? "on" : "off", src_batt);
+             s->screen_battery_runtime ? "on" : "off", src_batt);
     ESP_LOGI(TAG, "every %" PRIu32 " s (%s), publish every %" PRIu32 " (%s), deep sleep %s (%s) "
                   "| battery %" PRIu32
                   " mAh (%s) | soil dry %" PRId32 " mV (%s), wet %" PRId32 " mV (%s)",
@@ -359,7 +359,7 @@ esp_err_t app_settings_save(const app_settings_t *settings)
     SAVE(nvs_set_u8(nvs, KEY_SOIL_TEMP, settings->soil_temperature));
     SAVE(nvs_set_u8(nvs, KEY_AIR, settings->air));
     SAVE(nvs_set_u8(nvs, KEY_SCREEN_CLIM, settings->screen_climate));
-    SAVE(nvs_set_u8(nvs, KEY_SCREEN_BATT, settings->screen_battery_percent));
+    SAVE(nvs_set_u8(nvs, KEY_SCREEN_BATT, settings->screen_battery_runtime));
     SAVE(nvs_set_u32(nvs, KEY_LED_MODE, settings->led_mode));
     SAVE(nvs_set_u32(nvs, KEY_LED_BRIGHT, settings->led_brightness));
     SAVE(nvs_set_u32(nvs, KEY_INTERVAL, settings->interval_s));

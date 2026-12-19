@@ -37,6 +37,9 @@ typedef struct {
     bool has_air;
     int32_t air_temp_centi_c;
     int32_t air_rh_centi_pct;
+
+    bool has_battery_runtime;
+    int battery_runtime_hours;
 } app_sample_t;
 
 /* "-1.05" from -105. For log lines and JSON alike, so neither needs float

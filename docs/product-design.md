@@ -47,10 +47,19 @@ picture.
 The low-battery screen is the exception and ignores both gates: it goes up
 immediately, because the cycle it appears on is the last one before ship mode.
 
-Three things survive a cycle, all in RTC memory: the measurement counter, the
-last drawn screen, and whether Home Assistant discovery has been sent. Nothing
-else does, and that is deliberate - there is no state to get subtly wrong over
-a week of uptime, because there is no uptime.
+The measurement counter, buffered samples, last drawn screen, discovery state,
+and battery-runtime history survive deep sleep in RTC memory.
+
+Beside the battery icon, the optional runtime estimate shows hours below one
+day (for example `20h`) or whole days (`2d`). It extrapolates the voltage drop
+from the highest reading since charging to the 3.3 V ship-mode threshold. The
+peak and its time survive deep sleep; a higher reading or USB charging starts a
+new history. Until there is at least one hour and a measurable drop, while USB
+is present, or when the value cannot fit, the screen shows `--`. A reset or
+power loss also clears the history. This is a rough voltage-based projection,
+not hour-accurate knowledge: LiPo voltage, temperature, measurement noise and
+changes in load can make it inaccurate. The configured battery percentage
+remains in MQTT and is still used for the icon.
 
 Not implemented yet, and each one changes what the numbers mean:
 

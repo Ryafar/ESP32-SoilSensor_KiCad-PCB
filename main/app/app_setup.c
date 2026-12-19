@@ -116,7 +116,7 @@ static void url_decode(char *s)
 }
 
 /* Sends a string as part of a chunked response. */
-static esp_err_t send(httpd_req_t *req, const char *s)
+static esp_err_t send_chunk(httpd_req_t *req, const char *s)
 {
     return httpd_resp_sendstr_chunk(req, s);
 }
@@ -135,7 +135,7 @@ static esp_err_t sendf(httpd_req_t *req, const char *fmt, ...)
         ESP_LOGE(TAG, "page element longer than %u bytes", (unsigned)sizeof(buf));
         return ESP_ERR_INVALID_SIZE;
     }
-    return send(req, buf);
+    return send_chunk(req, buf);
 }
 
 /* Every value that came from a user goes through here before it lands in the
@@ -157,7 +157,7 @@ static esp_err_t send_escaped(httpd_req_t *req, const char *s)
         const size_t need = rep != NULL ? strlen(rep) : 1;
         if (at + need >= sizeof(buf)) {
             buf[at] = '\0';
-            ESP_RETURN_ON_ERROR(send(req, buf), TAG, "send");
+            ESP_RETURN_ON_ERROR(send_chunk(req, buf), TAG, "send");
             at = 0;
         }
         if (rep != NULL) {
@@ -168,7 +168,7 @@ static esp_err_t send_escaped(httpd_req_t *req, const char *s)
         at += need;
     }
     buf[at] = '\0';
-    return at == 0 ? ESP_OK : send(req, buf);
+    return at == 0 ? ESP_OK : send_chunk(req, buf);
 }
 
 /* "mqtt://host:1883" -> host, port. The stored form is the URI esp-mqtt takes;
@@ -257,7 +257,7 @@ static esp_err_t send_text_input(httpd_req_t *req, const char *label, const char
           "data-1p-ignore data-lpignore=true data-bwignore %s value=\"",
           name, label, name, name, extra);
     send_escaped(req, value);
-    return send(req, "\">");
+    return send_chunk(req, "\">");
 }
 
 /* Stored passwords never go back to the page (§8.4): the field stays empty,
@@ -327,7 +327,7 @@ static esp_err_t send_select(httpd_req_t *req, const char *label, const char *na
         sendf(req, "<option value=%" PRIu32 " selected>Custom (%" PRIu32 ")</option>", current,
               current);
     }
-    return send(req, "</select>");
+    return send_chunk(req, "</select>");
 }
 
 /* The live probe reading. Polls /soil once a second while the page is open;
@@ -357,49 +357,49 @@ static esp_err_t send_form(httpd_req_t *req, const app_settings_t *s,
                            const app_settings_t *stored, const char *error)
 {
     httpd_resp_set_type(req, "text/html");
-    send(req, PAGE_HEAD);
+    send_chunk(req, PAGE_HEAD);
 
     if (error != NULL) {
-        send(req, "<p class=err>Not saved - ");
+        send_chunk(req, "<p class=err>Not saved - ");
         send_escaped(req, field_label(error));
-        send(req, "</p>");
+        send_chunk(req, "</p>");
     }
 
     char host[APP_SETTINGS_URI_LEN];
     unsigned port = 1883;
     split_uri(s->mqtt_uri, host, sizeof(host), &port);
 
-    send(req, "<form method=post action=/save>");
+    send_chunk(req, "<form method=post action=/save>");
 
-    send(req, "<h2>Network</h2>");
+    send_chunk(req, "<h2>Network</h2>");
     send_checkbox(req, "Use without WiFi (display only, longest battery life)", "offline",
                   s->offline);
     send_text_input(req, "WiFi name (2.4 GHz)", "wifi_ssid", s->wifi_ssid,
                     "maxlength=32 autocapitalize=none");
     send_password_input(req, "WiFi password", "wifi_pw", stored->wifi_password[0] != '\0');
-    send(req, "<div class=row><div>");
+    send_chunk(req, "<div class=row><div>");
     send_text_input(req, "MQTT broker", "mqtt_host", host,
                     "autocapitalize=none placeholder='192.168.1.10'");
-    send(req, "</div><div style='flex:0 0 6rem'>");
+    send_chunk(req, "</div><div style='flex:0 0 6rem'>");
     send_number_input(req, "Port", "mqtt_port", port, 1, 65535);
-    send(req, "</div></div>");
+    send_chunk(req, "</div></div>");
     send_text_input(req, "MQTT user (empty = anonymous)", "mqtt_user", s->mqtt_username,
                     "maxlength=64 autocapitalize=none");
     send_password_input(req, "MQTT password", "mqtt_pw", stored->mqtt_password[0] != '\0');
 
-    send(req, "<h2>Device</h2>");
+    send_chunk(req, "<h2>Device</h2>");
     send_text_input(req, "Name in Home Assistant", "name", s->device_name, "maxlength=32");
 
-    send(req, "<h2>Measurements</h2>");
-    send(req, "<small>Soil moisture and the battery are always measured.</small>");
+    send_chunk(req, "<h2>Measurements</h2>");
+    send_chunk(req, "<small>Soil moisture and the battery are always measured.</small>");
     send_checkbox(req, "Soil temperature (spike tip)", "soil_temp", s->soil_temperature);
     send_checkbox(req, "Air temperature and humidity", "air", s->air);
     send_checkbox(req, "Show temperature and humidity on the screen (smaller moisture number)",
                   "screen_climate", s->screen_climate);
-    send_checkbox(req, "Show battery level in % on the screen", "screen_batt",
-                  s->screen_battery_percent);
+    send_checkbox(req, "Show estimated battery runtime on the screen", "screen_batt",
+                  s->screen_battery_runtime);
 
-    send(req, "<h2>Status LED</h2>");
+    send_chunk(req, "<h2>Status LED</h2>");
     static const select_option_t led_modes[] = {
         {APP_LED_ALL, "Every state (boot, measuring, charging, warnings)"},
         {APP_LED_WARNINGS, "Warnings only (low battery, fault)"},
@@ -414,9 +414,9 @@ static esp_err_t send_form(httpd_req_t *req, const app_settings_t *s,
     };
     send_select(req, "Brightness", "led_bright", led_levels,
                 sizeof(led_levels) / sizeof(led_levels[0]), s->led_brightness);
-    send(req, "<small>The buttons always light it: green after K3, blue for setup.</small>");
+    send_chunk(req, "<small>The buttons always light it: green after K3, blue for setup.</small>");
 
-    send(req, "<h2>Timing</h2>");
+    send_chunk(req, "<h2>Timing</h2>");
     send_number_input(req, "Measure every (minutes)", "interval_min",
                       (long)((s->interval_s + 59) / 60), 1, 60);
     send_number_input(req, "Send to Home Assistant every n-th measurement", "publish_n",
@@ -424,36 +424,36 @@ static esp_err_t send_form(httpd_req_t *req, const app_settings_t *s,
     send_checkbox(req, "Deep sleep between measurements (untick to stay awake, uses much "
                        "more power)", "deep_sleep", s->deep_sleep);
 
-    send(req, "<h2>Hardware</h2>");
+    send_chunk(req, "<h2>Hardware</h2>");
     send_number_input(req, "Battery capacity (mAh)", "battery_mah", (long)s->battery_mah, 100,
                       2000);
 
-    send(req, "<h2>Battery level calibration</h2>"
+    send_chunk(req, "<h2>Battery level calibration</h2>"
               "<small>Linear voltage estimate; does not change battery protection.</small>"
               "<div class=row><div>");
     send_number_input(req, "0% (mV)", "batt_empty", (long)s->battery_empty_mv,
                       APP_BATTERY_MV_MIN, APP_BATTERY_MV_MAX);
-    send(req, "</div><div>");
+    send_chunk(req, "</div><div>");
     send_number_input(req, "100% (mV)", "batt_full", (long)s->battery_full_mv,
                       APP_BATTERY_MV_MIN, APP_BATTERY_MV_MAX);
-    send(req, "</div></div>");
+    send_chunk(req, "</div></div>");
 
-    send(req, "<h2>Soil calibration</h2>");
-    send(req, "<div class=live id=sv>&hellip;</div><small id=sp></small>");
-    send(req, "<p><small>Live probe reading. Probe dry, in the air: <b>Use as dry</b>. "
+    send_chunk(req, "<h2>Soil calibration</h2>");
+    send_chunk(req, "<div class=live id=sv>&hellip;</div><small id=sp></small>");
+    send_chunk(req, "<p><small>Live probe reading. Probe dry, in the air: <b>Use as dry</b>. "
               "Probe in water up to the depth it will sit in the soil, or held in your "
               "hand: <b>Use as wet</b>. Then save.</small></p>");
-    send(req, "<div class=row><div><button type=button class=b2 onclick=\"use('soil_dry')\">"
+    send_chunk(req, "<div class=row><div><button type=button class=b2 onclick=\"use('soil_dry')\">"
               "Use as dry</button></div><div><button type=button class=b2 "
               "onclick=\"use('soil_wet')\">Use as wet</button></div></div>");
-    send(req, "<div class=row><div>");
+    send_chunk(req, "<div class=row><div>");
     send_number_input(req, "Dry (mV)", "soil_dry", (long)s->soil_dry_mv, 0, 3300);
-    send(req, "</div><div>");
+    send_chunk(req, "</div><div>");
     send_number_input(req, "Wet (mV)", "soil_wet", (long)s->soil_wet_mv, 0, 3300);
-    send(req, "</div></div>");
+    send_chunk(req, "</div></div>");
 
-    send(req, "<button type=submit>Save and restart</button></form>");
-    send(req, CALIBRATION_SCRIPT);
+    send_chunk(req, "<button type=submit>Save and restart</button></form>");
+    send_chunk(req, CALIBRATION_SCRIPT);
 
     uint8_t mac[6] = {0};
     esp_read_mac(mac, ESP_MAC_WIFI_STA);
@@ -462,7 +462,7 @@ static esp_err_t send_form(httpd_req_t *req, const app_settings_t *s,
           esp_app_get_description()->version, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
           stored->generation);
 
-    send(req, "</body></html>");
+    send_chunk(req, "</body></html>");
     return httpd_resp_sendstr_chunk(req, NULL); // end of the chunked response
 }
 
@@ -567,7 +567,7 @@ static esp_err_t handle_save(httpd_req_t *req)
     candidate.soil_temperature = get_field(body, "soil_temp", value, sizeof(value));
     candidate.air = get_field(body, "air", value, sizeof(value));
     candidate.screen_climate = get_field(body, "screen_climate", value, sizeof(value));
-    candidate.screen_battery_percent = get_field(body, "screen_batt", value, sizeof(value));
+    candidate.screen_battery_runtime = get_field(body, "screen_batt", value, sizeof(value));
     candidate.deep_sleep = get_field(body, "deep_sleep", value, sizeof(value));
 
     get_field(body, "wifi_ssid", candidate.wifi_ssid, sizeof(candidate.wifi_ssid));
@@ -668,16 +668,16 @@ static esp_err_t handle_save(httpd_req_t *req)
     xEventGroupSetBits(s_events, SAVED_BIT);
 
     httpd_resp_set_type(req, "text/html");
-    send(req, PAGE_HEAD);
-    send(req, "<p class=ok>Saved. The sensor restarts now and uses the new settings.</p>");
+    send_chunk(req, PAGE_HEAD);
+    send_chunk(req, "<p class=ok>Saved. The sensor restarts now and uses the new settings.</p>");
     if (candidate.offline) {
-        send(req, "<p>It runs without WiFi from now on.</p>");
+        send_chunk(req, "<p>It runs without WiFi from now on.</p>");
     } else {
-        send(req, "<p>It joins <b>");
+        send_chunk(req, "<p>It joins <b>");
         send_escaped(req, candidate.wifi_ssid);
-        send(req, "</b> and appears in Home Assistant with its next measurement.</p>");
+        send_chunk(req, "</b> and appears in Home Assistant with its next measurement.</p>");
     }
-    send(req, "<p><small>To change settings later: press K3, then hold K2 for 3 s."
+    send_chunk(req, "<p><small>To change settings later: press K3, then hold K2 for 3 s."
               "</small></p></body></html>");
     httpd_resp_sendstr_chunk(req, NULL);
 

@@ -201,6 +201,7 @@ static adc_oneshot_unit_handle_t s_adc;
  * counter that restarted at 1 every cycle would make a gap in the data
  * indistinguishable from a reboot. */
 static RTC_DATA_ATTR uint32_t s_measurements;
+static RTC_DATA_ATTR app_battery_runtime_t s_battery_runtime;
 
 /* When the next scheduled measurement is due, on the RTC clock (seconds since
  * the last cold boot). Kept so that a wake that is not a measurement - a
@@ -605,6 +606,12 @@ static void measure_once(void)
     battery.usb_present = false;
     sample.usb_present = false;
 #endif
+
+    const int runtime_hours = app_battery_runtime_update(
+        &s_battery_runtime, sample.battery_mv, sample.usb_present, sample.taken_at_s,
+        BATTERY_SHIP_MODE_MV);
+    sample.has_battery_runtime = runtime_hours >= 0;
+    sample.battery_runtime_hours = runtime_hours;
 
     const cycle_decision_t decision = decide(&battery, battery_valid, sample.usb_present);
 

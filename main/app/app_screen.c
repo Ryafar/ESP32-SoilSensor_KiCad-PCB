@@ -59,7 +59,7 @@
 #define BATTERY_NUB_W 5
 #define BATTERY_NUB_H 10
 
-/* The battery percentage, left of the icon and right-aligned to it, so the
+/* The battery runtime, left of the icon and right-aligned to it, so the
  * number grows leftwards into the empty middle of the header. */
 #define BATTERY_TEXT_RIGHT (BATTERY_X - 6)
 #define BATTERY_TEXT_Y (HEADER_Y + 2)
@@ -67,10 +67,9 @@
 #define BATTERY_DIGIT_H 20
 #define BATTERY_DIGIT_STROKE 3
 #define BATTERY_DIGIT_GAP 2
-#define BATTERY_PERCENT_GAP 2
-#define BATTERY_PERCENT_W 9
-#define BATTERY_PERCENT_H 12
-#define BATTERY_PERCENT_STROKE 2
+#define BATTERY_UNIT_GAP 2
+#define BATTERY_UNIT_W 9
+#define BATTERY_UNIT_STROKE 2
 
 /* The moisture number and bar, in two sizes: the full one fills the screen,
  * the compact one leaves room for the climate row. Both are sized so the
@@ -216,20 +215,32 @@ static void draw_bar(const moisture_layout_t *l, int percent, eink_color_t color
                           l->bar_h - 2 * inset, color);
 }
 
-/* The number beside the icon. It is the same linear voltage estimate the icon
- * draws, so the two always agree - and it is as rough as the icon: a LiPo's
- * voltage is flat across most of its charge, so 50 % here is not half the
- * remaining runtime. A failed reading shows dashes, not 0 %. */
-static void draw_battery_percent(int value, eink_color_t color)
+static void draw_battery_runtime(const app_sample_t *sample, eink_color_t color)
 {
+    const int hours = sample->has_battery_runtime ? sample->battery_runtime_hours : -1;
+    const bool days = hours >= 24;
+    const int value = days ? hours / 24 : hours;
     const int number_w =
         eink_canvas_number_width(value, BATTERY_DIGIT_W, BATTERY_DIGIT_GAP);
-    const int x = BATTERY_TEXT_RIGHT - BATTERY_PERCENT_W - BATTERY_PERCENT_GAP - number_w;
+    const int unit_x = BATTERY_TEXT_RIGHT - BATTERY_UNIT_W;
+    const int x = unit_x - BATTERY_UNIT_GAP - number_w;
 
     eink_canvas_number(x, BATTERY_TEXT_Y, BATTERY_DIGIT_W, BATTERY_DIGIT_H,
                        BATTERY_DIGIT_STROKE, BATTERY_DIGIT_GAP, value, color);
-    eink_canvas_percent(BATTERY_TEXT_RIGHT - BATTERY_PERCENT_W, BATTERY_TEXT_Y,
-                        BATTERY_PERCENT_W, BATTERY_PERCENT_H, BATTERY_PERCENT_STROKE, color);
+    if (hours < 0) {
+        return;
+    }
+    const int middle = BATTERY_TEXT_Y + BATTERY_DIGIT_H / 2;
+    const int bottom = BATTERY_TEXT_Y + BATTERY_DIGIT_H;
+    const int stroke = BATTERY_UNIT_STROKE;
+    eink_canvas_fill_rect(unit_x + (days ? BATTERY_UNIT_W - stroke : 0), BATTERY_TEXT_Y,
+                          stroke, BATTERY_DIGIT_H, color);
+    eink_canvas_fill_rect(unit_x, middle, BATTERY_UNIT_W, stroke, color);
+    eink_canvas_fill_rect(unit_x + (days ? 0 : BATTERY_UNIT_W - stroke), middle,
+                          stroke, bottom - middle, color);
+    if (days) {
+        eink_canvas_fill_rect(unit_x, bottom - stroke, BATTERY_UNIT_W, stroke, color);
+    }
 }
 
 /* ---------------------------------------------------------------------------
@@ -414,8 +425,8 @@ void app_screen_draw(const app_sample_t *sample, bool battery_low)
     const int battery_pct = app_battery_percent(sample->battery_mv, settings->battery_empty_mv,
                                                  settings->battery_full_mv);
     draw_battery(BATTERY_X, BATTERY_Y, battery_pct, sample->charging, EINK_BLACK);
-    if (settings->screen_battery_percent) {
-        draw_battery_percent(battery_pct, EINK_BLACK);
+    if (settings->screen_battery_runtime) {
+        draw_battery_runtime(sample, EINK_BLACK);
     }
 
     /* The climate row only when it would show something: switched off in the

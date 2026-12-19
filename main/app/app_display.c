@@ -1,6 +1,8 @@
 #include "app_display.h"
 
+#include "app_battery.h"
 #include "app_screen.h"
+#include "app_settings.h"
 #include "config.h"
 #include "eink.h"
 #include "esp_attr.h"
@@ -28,6 +30,7 @@ typedef struct {
     int soil_percent;
     int soil_level;     // which colour band the percentage falls in
     int battery_step;
+    int battery_runtime;
     bool charging;
     bool battery_low;
     bool has_soil_temp;
@@ -68,6 +71,9 @@ static shown_state_t state_of(const app_sample_t *sample, bool battery_low)
         .soil_percent = sample->soil_percent,
         .soil_level = soil_level_of(sample->soil_percent),
         .battery_step = sample->battery_mv / BATTERY_COMPARE_STEP_MV,
+        .battery_runtime = app_settings()->screen_battery_runtime && sample->has_battery_runtime
+                               ? app_battery_runtime_display_key(sample->battery_runtime_hours)
+                               : -1,
         .charging = sample->charging,
         .battery_low = battery_low,
         .has_soil_temp = sample->has_soil_temp,
@@ -116,7 +122,8 @@ static bool differs(const shown_state_t *a, const shown_state_t *b)
                                : b->soil_percent - a->soil_percent;
 
     return soil_moved >= SOIL_DISPLAY_STEP_PERCENT || a->soil_level != b->soil_level ||
-           a->battery_step != b->battery_step || a->charging != b->charging ||
+           a->battery_step != b->battery_step || a->battery_runtime != b->battery_runtime ||
+           a->charging != b->charging ||
            a->battery_low != b->battery_low || climate_differs(a, b);
 }
 

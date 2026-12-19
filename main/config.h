@@ -184,7 +184,7 @@
 /* Climate row on the screen. Off, or with both climate sensors off, the screen
  * keeps the original layout with the larger moisture number. */
 #define DEFAULT_SCREEN_CLIMATE          1
-#define DEFAULT_SCREEN_BATTERY_PERCENT  1   // number beside the battery icon
+#define DEFAULT_SCREEN_BATTERY_RUNTIME  1   // estimated time beside the battery icon
 /* Status LED: 0 off, 1 warnings only (low battery, fault), 2 every state
  * (app_led_mode_t). Every state is what this firmware always did; on a cell
  * it costs a few mA for the second or so each wake is awake. Button feedback

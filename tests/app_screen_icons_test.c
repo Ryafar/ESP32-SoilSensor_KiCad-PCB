@@ -7,7 +7,7 @@ static const app_settings_t settings = {
     .soil_temperature = true,
     .air = true,
     .screen_climate = true,
-    .screen_battery_percent = true,
+    .screen_battery_runtime = true,
     .battery_empty_mv = 3200,
     .battery_full_mv = 4200,
 };
@@ -48,6 +48,8 @@ int main(void)
     app_sample_t sample = {
         .soil_percent = 10,
         .battery_mv = 3700,
+        .has_battery_runtime = true,
+        .battery_runtime_hours = 20,
         .charging = true,
         .has_soil_temp = true,
         .soil_temp_centi_c = 2300,
@@ -71,7 +73,10 @@ int main(void)
     CHECK(gray_icon(70, 156, 12, 28));  // air thermometer
     CHECK(gray_icon(130, 168, 12, 16)); // humidity drop
     CHECK(pixel(72, 60) == EINK_RED);   // moisture value
-    CHECK(pixel(101, 12) == EINK_BLACK); // battery percentage
+    CHECK(pixel(101, 12) == EINK_BLACK); // battery runtime
+    CHECK(pixel(117, 21) == EINK_WHITE); // 20h: second digit is zero
+    CHECK(pixel(126, 12) == EINK_BLACK); // hours: left ascender
+    CHECK(pixel(133, 12) == EINK_WHITE);
     CHECK(pixel(25, 156) == EINK_BLACK); // climate value
 
     sample.soil_percent = 60;
@@ -84,7 +89,20 @@ int main(void)
     app_screen_draw(&sample, false);
     CHECK(pixel(141, 10) == EINK_BLACK); // battery without charging bolt
     CHECK(pixel(47, 50) == EINK_BLACK); // normal moisture value
-    CHECK(pixel(101, 12) == EINK_BLACK); // normal battery percentage
+    CHECK(pixel(101, 12) == EINK_BLACK); // normal battery runtime
+
+    sample.battery_runtime_hours = 72;
+    app_screen_draw(&sample, false);
+    CHECK(pixel(101, 12) == EINK_WHITE); // 3d: one digit
+    CHECK(pixel(117, 21) == EINK_BLACK); // 3d: middle segment
+    CHECK(pixel(126, 12) == EINK_WHITE); // days: right ascender
+    CHECK(pixel(133, 12) == EINK_BLACK);
+
+    sample.has_battery_runtime = false;
+    app_screen_draw(&sample, false);
+    CHECK(pixel(126, 12) == EINK_WHITE); // unknown: no unit
+    CHECK(pixel(133, 12) == EINK_WHITE);
+    CHECK(pixel(101, 21) == EINK_BLACK); // unknown: dashes
 
     sample.soil_percent = 30;
     app_screen_draw(&sample, false);
