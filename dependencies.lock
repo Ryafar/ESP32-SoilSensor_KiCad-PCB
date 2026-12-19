@@ -29,11 +29,11 @@ dependencies:
   idf:
     source:
       type: idf
-    version: 5.5.3
+    version: 6.1.1
 direct_dependencies:
 - espressif/led_strip
 - espressif/mqtt
 - espressif/qrcode
 manifest_hash: 6a98841befb027ad90b99296487fc07640a6c1bb8336bb65de39d0a50ea8b32a
 target: esp32c6
-version: 2.0.0
+version: 3.0.0
