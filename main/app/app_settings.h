@@ -31,6 +31,8 @@
 #define APP_SETTINGS_URI_LEN      128
 #define APP_SETTINGS_MQTT_CRED_LEN 65
 #define APP_SETTINGS_NAME_LEN     33
+#define APP_BATTERY_MV_MIN        2400
+#define APP_BATTERY_MV_MAX        4400
 
 /* Which status colours the LED shows. Feedback to a button press is not a
  * status and always shows. Stored as a number: the values are the format. */
@@ -78,6 +80,8 @@ typedef struct {
      * app_settings_charge_current_ma(). */
     uint32_t battery_mah;
     bool battery_confirmed; // capacity came from setup (NVS), not a default; not stored
+    int32_t battery_empty_mv; // 0% display / reporting estimate
+    int32_t battery_full_mv;  // 100% display / reporting estimate
 
     /* Soil calibration, the probe's output at the two ends of the scale. */
     int32_t soil_dry_mv;

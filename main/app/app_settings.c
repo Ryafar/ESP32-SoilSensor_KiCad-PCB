@@ -34,6 +34,8 @@ static const char *TAG = "app_settings";
 #define KEY_PUBLISH      "publish_n"
 #define KEY_DEEP_SLEEP   "deep_sleep"
 #define KEY_BATTERY      "battery_mah"
+#define KEY_BATT_EMPTY   "batt_empty_mv"
+#define KEY_BATT_FULL    "batt_full_mv"
 #define KEY_SOIL_DRY     "soil_dry_mv"
 #define KEY_SOIL_WET     "soil_wet_mv"
 #define KEY_GENERATION   "generation"
@@ -100,6 +102,11 @@ const char *app_settings_invalid_field(const app_settings_t *s)
     }
     if (!in_range_u32(s->battery_mah, BATTERY_MIN_MAH, BATTERY_MAX_MAH)) {
         return "battery_mah";
+    }
+    if (s->battery_empty_mv < APP_BATTERY_MV_MIN ||
+        s->battery_full_mv > APP_BATTERY_MV_MAX ||
+        s->battery_empty_mv >= s->battery_full_mv) {
+        return "battery_calibration";
     }
     /* Dry above wet: the probe's output falls as the soil gets wetter
      * (§7). The other way round, soil_read() would report no percentage. */
@@ -228,6 +235,10 @@ void app_settings_load(void)
                                        BATTERY_CAPACITY_MAH, BATTERY_MIN_MAH,
                                        BATTERY_MAX_MAH);
     s->battery_confirmed = src_battery == SRC_NVS;
+    const char *src_empty = load_i32(nvs, have_nvs, KEY_BATT_EMPTY, &s->battery_empty_mv,
+                                     BATTERY_PERCENT_EMPTY_MV);
+    const char *src_full = load_i32(nvs, have_nvs, KEY_BATT_FULL, &s->battery_full_mv,
+                                    BATTERY_PERCENT_FULL_MV);
     const char *src_dry = load_i32(nvs, have_nvs, KEY_SOIL_DRY, &s->soil_dry_mv,
                                    SOIL_CALIBRATION_DRY_MV);
     const char *src_wet = load_i32(nvs, have_nvs, KEY_SOIL_WET, &s->soil_wet_mv,
@@ -247,6 +258,16 @@ void app_settings_load(void)
         s->soil_dry_mv = SOIL_CALIBRATION_DRY_MV;
         s->soil_wet_mv = SOIL_CALIBRATION_WET_MV;
         src_dry = src_wet = SRC_CONFIG;
+    }
+    if (s->battery_empty_mv < APP_BATTERY_MV_MIN ||
+        s->battery_full_mv > APP_BATTERY_MV_MAX ||
+        s->battery_empty_mv >= s->battery_full_mv) {
+        ESP_LOGW(TAG, "battery calibration %" PRId32 " / %" PRId32
+                      " mV is not a valid pair, using config.h",
+                 s->battery_empty_mv, s->battery_full_mv);
+        s->battery_empty_mv = BATTERY_PERCENT_EMPTY_MV;
+        s->battery_full_mv = BATTERY_PERCENT_FULL_MV;
+        src_empty = src_full = SRC_CONFIG;
     }
 
     /* One line per group, so the log answers "why does it do that" in the
@@ -273,6 +294,8 @@ void app_settings_load(void)
              s->interval_s, src_interval, s->publish_every, src_publish,
              s->deep_sleep ? "on" : "off", src_sleep, s->battery_mah,
              src_battery, s->soil_dry_mv, src_dry, s->soil_wet_mv, src_wet);
+    ESP_LOGI(TAG, "battery 0%% %" PRId32 " mV (%s), 100%% %" PRId32 " mV (%s)",
+             s->battery_empty_mv, src_empty, s->battery_full_mv, src_full);
     if (!app_settings_is_configured()) {
         ESP_LOGW(TAG, "not configured: no WiFi network and no offline choice - "
                       "setup mode starts on reset, the normal cycle runs without the radio");
@@ -343,6 +366,8 @@ esp_err_t app_settings_save(const app_settings_t *settings)
     SAVE(nvs_set_u32(nvs, KEY_PUBLISH, settings->publish_every));
     SAVE(nvs_set_u8(nvs, KEY_DEEP_SLEEP, settings->deep_sleep));
     SAVE(nvs_set_u32(nvs, KEY_BATTERY, settings->battery_mah));
+    SAVE(nvs_set_i32(nvs, KEY_BATT_EMPTY, settings->battery_empty_mv));
+    SAVE(nvs_set_i32(nvs, KEY_BATT_FULL, settings->battery_full_mv));
     SAVE(nvs_set_i32(nvs, KEY_SOIL_DRY, settings->soil_dry_mv));
     SAVE(nvs_set_i32(nvs, KEY_SOIL_WET, settings->soil_wet_mv));
     SAVE(nvs_set_u32(nvs, KEY_GENERATION, generation + 1));

@@ -1,5 +1,6 @@
 #include "app_screen.h"
 
+#include "app_battery.h"
 #include "app_settings.h"
 #include "config.h"
 #include "eink_canvas.h"
@@ -132,26 +133,6 @@ static const moisture_layout_t LAYOUT_COMPACT = {
 #define ALERT_FRAME_THICKNESS 5
 #endif
 
-/* Coarse state-of-charge for the battery icon, linear between these two. It is
- * an indicator, not a fuel gauge - a real one needs the discharge curve and a
- * load model, and the icon is five pixels wide per 20 %. The low end is the
- * firmware's ship-mode threshold, so a visibly empty icon and a shutdown mean
- * the same thing. */
-#define BATTERY_ICON_EMPTY_MV BATTERY_SHIP_MODE_MV
-#define BATTERY_ICON_FULL_MV 4200
-
-static int battery_percent(int millivolts)
-{
-    if (millivolts <= BATTERY_ICON_EMPTY_MV) {
-        return 0;
-    }
-    if (millivolts >= BATTERY_ICON_FULL_MV) {
-        return 100;
-    }
-    return (millivolts - BATTERY_ICON_EMPTY_MV) * 100 /
-           (BATTERY_ICON_FULL_MV - BATTERY_ICON_EMPTY_MV);
-}
-
 /* A reading that failed is not dry soil, so it draws in the neutral colour - a
  * broken probe must never show a red alert nobody can act on. */
 static eink_color_t moisture_color(int soil_percent)
@@ -200,8 +181,10 @@ static void draw_battery(int x, int y, int percent, bool charging, eink_color_t 
      * battery still reads as a filled outline rather than a solid block. */
     const int inset = BATTERY_WALL + 1;
     const int track_w = BATTERY_W - 2 * inset;
-    eink_canvas_fill_rect(x + inset, y + inset, track_w * percent / 100, BATTERY_H - 2 * inset,
-                          color);
+    if (percent > 0) {
+        eink_canvas_fill_rect(x + inset, y + inset, track_w * percent / 100,
+                              BATTERY_H - 2 * inset, color);
+    }
 
     if (charging) {
         /* A bolt across the icon. Drawn in the accent colour so it stays
@@ -238,9 +221,8 @@ static void draw_bar(const moisture_layout_t *l, int percent, eink_color_t color
  * draws, so the two always agree - and it is as rough as the icon: a LiPo's
  * voltage is flat across most of its charge, so 50 % here is not half the
  * remaining runtime. A failed reading shows dashes, not 0 %. */
-static void draw_battery_percent(int battery_mv, eink_color_t color)
+static void draw_battery_percent(int value, eink_color_t color)
 {
-    const int value = battery_mv < 0 ? -1 : battery_percent(battery_mv);
     const int number_w =
         eink_canvas_number_width(value, BATTERY_DIGIT_W, BATTERY_DIGIT_GAP);
     const int x = BATTERY_TEXT_RIGHT - BATTERY_PERCENT_W - BATTERY_PERCENT_GAP - number_w;
@@ -398,11 +380,12 @@ void app_screen_draw(const app_sample_t *sample, bool battery_low)
      * the colour against. */
     const eink_color_t battery_color = battery_low ? EINK_ACCENT : EINK_BLACK;
     draw_drop(DROP_CX, DROP_CY, DROP_RADIUS, EINK_BLACK);
-    draw_battery(BATTERY_X, BATTERY_Y, battery_percent(sample->battery_mv), sample->charging,
-                 battery_color);
     const app_settings_t *settings = app_settings();
+    const int battery_pct = app_battery_percent(sample->battery_mv, settings->battery_empty_mv,
+                                                 settings->battery_full_mv);
+    draw_battery(BATTERY_X, BATTERY_Y, battery_pct, sample->charging, battery_color);
     if (settings->screen_battery_percent) {
-        draw_battery_percent(sample->battery_mv, battery_color);
+        draw_battery_percent(battery_pct, battery_color);
     }
 
     /* The climate row only when it would show something: switched off in the

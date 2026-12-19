@@ -15,6 +15,7 @@
 #include "freertos/event_groups.h"
 #include "mqtt_client.h"
 
+#include "app_battery.h"
 #include "app_buffer.h"
 #include "app_settings.h"
 
@@ -77,9 +78,7 @@ static const char *optional_credential(const char *s)
 #define DISCOVERY_PAYLOAD_LEN 768
 
 /* The state payload carries the newest reading plus the whole buffered bundle.
- * A bundle entry is about 125 characters with both optional sensors on,
- * APP_BUFFER_SLOTS of them is about 3 kB, and the rest is the fixed head -
- * 4 kB leaves room. Every write is a bounded snprintf and the bundle stops
+ * Every write is a bounded snprintf and the bundle stops
  * early rather than overflowing.
  *
  * It lives in .bss, not on the stack, and that is not a style choice: with deep
@@ -89,7 +88,7 @@ static const char *optional_credential(const char *s)
  * its cost is visible in the link map instead of depending on which task
  * happens to call. Single-threaded by construction - one panel, one radio, one
  * sequence - so sharing one buffer is safe. */
-#define STATE_PAYLOAD_LEN 4096
+#define STATE_PAYLOAD_LEN 7168
 
 /* esp-mqtt's default outbox buffer is 1 kB, which a full bundle exceeds - and
  * the failure mode is a publish that silently never goes out. Sized from the
@@ -414,6 +413,15 @@ static esp_err_t publish_discovery(void)
         TAG, "battery discovery");
 
     ESP_RETURN_ON_ERROR(publish_discovery_entity(
+        "battery_level", "sensor", "Battery level",
+        "\"device_class\":\"battery\","
+        "\"unit_of_measurement\":\"%\","
+        "\"state_class\":\"measurement\","
+        "\"suggested_display_precision\":0,"
+        "\"value_template\":\"{{ value_json.battery_pct }}\","),
+        TAG, "battery level discovery");
+
+    ESP_RETURN_ON_ERROR(publish_discovery_entity(
         "charging", "binary_sensor", "Charging",
         "\"device_class\":\"battery_charging\","
         "\"payload_on\":\"true\","
@@ -513,15 +521,31 @@ static int append_optional(char *out, size_t room, const app_sample_t *sample)
     return (int)at;
 }
 
+/* Keep RTC samples in millivolts; all reported percentages use the current
+ * setup endpoints, including samples buffered before a settings change. */
+static void format_battery_percent(char out[12], int millivolts)
+{
+    const app_settings_t *settings = app_settings();
+    const int pct = app_battery_percent(millivolts, settings->battery_empty_mv,
+                                        settings->battery_full_mv);
+    if (pct < 0) {
+        memcpy(out, "null", 5);
+    } else {
+        snprintf(out, 12, "%d", pct);
+    }
+}
+
 static int append_sample(char *out, size_t room, const app_sample_t *sample, uint32_t now_s)
 {
     const uint32_t age_s = now_s >= sample->taken_at_s ? now_s - sample->taken_at_s : 0;
+    char battery_pct[12];
+    format_battery_percent(battery_pct, sample->battery_mv);
 
     int at = snprintf(out, room,
         "{\"seq\":%" PRIu32 ",\"age_s\":%" PRIu32 ",\"soil_mv\":%d,"
-        "\"soil_pct\":%d,\"vbat_mv\":%d,\"charging\":%s,\"usb\":%s",
+        "\"soil_pct\":%d,\"vbat_mv\":%d,\"battery_pct\":%s,\"charging\":%s,\"usb\":%s",
         sample->sequence, age_s, sample->soil_mv, sample->soil_percent,
-        sample->battery_mv, sample->charging ? "true" : "false",
+        sample->battery_mv, battery_pct, sample->charging ? "true" : "false",
         sample->usb_present ? "true" : "false");
     if (at <= 0 || (size_t)at >= room) {
         return -1;
@@ -580,11 +604,13 @@ esp_err_t app_net_publish(const app_sample_t *samples, size_t count)
     const app_sample_t *newest = &samples[count - 1];
 
     char *const payload = s_payload;
+    char battery_pct[12];
+    format_battery_percent(battery_pct, newest->battery_mv);
     int at = snprintf(payload, STATE_PAYLOAD_LEN,
         "{\"seq\":%" PRIu32 ",\"soil_mv\":%d,\"soil_pct\":%d,\"vbat_mv\":%d,"
-        "\"charging\":%s,\"usb\":%s",
+        "\"battery_pct\":%s,\"charging\":%s,\"usb\":%s",
         newest->sequence, newest->soil_mv, newest->soil_percent, newest->battery_mv,
-        newest->charging ? "true" : "false", newest->usb_present ? "true" : "false");
+        battery_pct, newest->charging ? "true" : "false", newest->usb_present ? "true" : "false");
     ESP_RETURN_ON_FALSE(at > 0 && at < STATE_PAYLOAD_LEN, ESP_ERR_NO_MEM, TAG,
                         "state payload does not fit");
 

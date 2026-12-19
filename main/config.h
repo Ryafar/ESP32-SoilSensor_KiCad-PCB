@@ -231,6 +231,10 @@
 #define BATTERY_SETTLE_MS           30
 #define BATTERY_ADC_SAMPLES         16      // averaged per reading
 
+/* Endpoints for the linear display/MQTT estimate, not protection thresholds. */
+#define BATTERY_PERCENT_EMPTY_MV    3200
+#define BATTERY_PERCENT_FULL_MV     4200
+
 /* --- Battery thresholds -------------------------------------------------- */
 /* Soft threshold, enforced in firmware: below this the board enters ship mode.
  * The charger's own BUVLO sits at 3.0 V and is only a backstop. */

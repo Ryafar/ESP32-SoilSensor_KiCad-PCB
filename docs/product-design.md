@@ -285,7 +285,7 @@ connection after a cold boot, so the entities appear without anything being
 configured by hand:
 
 * soil moisture (%), and the probe voltage it is derived from
-* battery voltage (V)
+* battery voltage (V) and estimated battery level (%)
 * charging state
 * signal strength, as a diagnostic
 * soil temperature, air temperature, air humidity, if switched on (§6.3)
@@ -307,6 +307,11 @@ Nothing is lost, the resolution of the HA graph is 30 minutes, and if true
 5-minute history is wanted later the data is already in the payload — it needs a
 consumer that can backfill (InfluxDB, or an HA automation writing to the
 recorder), which is work on the server, not in firmware.
+
+The state and each bundled sample contain `battery_pct` (or `null` if the
+battery reading failed), alongside `vbat_mv`. It is a clamped, linear voltage
+estimate using the current setup endpoints, not a fuel gauge; buffered
+voltages are mapped using the settings in effect when they are published.
 
 The alternative — publishing every 5 minutes and skipping the bundle — trades
 that away for six times as many WiFi cycles. That was the right first
@@ -507,6 +512,7 @@ Three properties of the board make this work without any extra part:
 | Timing | Measurement interval | 5 min | 1–60 min |
 | | Publish every n-th measurement | 6 | 1–12 |
 | Hardware | Battery capacity | 500 mAh | 100–2000 mAh, charge current = 0.5 C, capped at 1000 mA; until a capacity is saved in setup, 100 mA whatever the default says (`CHARGE_CURRENT_UNCONFIRMED_MA`) |
+| Calibration | Battery 0% and 100% voltages | 3200, 4200 mV | 2400–4400 mV, 0% below 100%; these change the estimate, not the ship-mode protection threshold |
 | Calibration | Soil dry and wet point | `config.h` | in mV; above the fields the probe reading, live in V once a second, with **Use as dry** / **Use as wet** buttons that copy it into the field |
 | Maintenance | – | – | shows firmware version and MAC; **factory reset** clears NVS |
 

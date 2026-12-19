@@ -178,6 +178,7 @@ static const char *field_label(const char *field)
         {"interval_s", "Measurement interval: 1 to 60 minutes"},
         {"publish_every", "Publish every: 1 to 12 measurements"},
         {"battery_mah", "Battery capacity: 100 to 2000 mAh"},
+        {"battery_calibration", "Battery calibration: 2400-4400 mV, 0% below 100%"},
         {"led", "Status LED: a mode from the list, brightness 1-255"},
         {"soil_calibration", "Soil calibration: dry and wet 0-3300 mV, dry above wet"},
     };
@@ -400,6 +401,16 @@ static esp_err_t send_form(httpd_req_t *req, const app_settings_t *s,
     send_number_input(req, "Battery capacity (mAh)", "battery_mah", (long)s->battery_mah, 100,
                       2000);
 
+    send(req, "<h2>Battery level calibration</h2>"
+              "<small>Linear voltage estimate; does not change battery protection.</small>"
+              "<div class=row><div>");
+    send_number_input(req, "0% (mV)", "batt_empty", (long)s->battery_empty_mv,
+                      APP_BATTERY_MV_MIN, APP_BATTERY_MV_MAX);
+    send(req, "</div><div>");
+    send_number_input(req, "100% (mV)", "batt_full", (long)s->battery_full_mv,
+                      APP_BATTERY_MV_MIN, APP_BATTERY_MV_MAX);
+    send(req, "</div></div>");
+
     send(req, "<h2>Soil calibration</h2>");
     send(req, "<div class=live id=sv>&hellip;</div><small id=sp></small>");
     send(req, "<p><small>Live probe reading. Probe dry, in the air: <b>Use as dry</b>. "
@@ -576,6 +587,18 @@ static esp_err_t handle_save(httpd_req_t *req)
             bad = "battery_mah";
         } else {
             candidate.battery_mah = (uint32_t)number;
+        }
+    }
+    if (bad == NULL) {
+        long full = 0;
+        if (!get_long(body, "batt_empty", &number) ||
+            !get_long(body, "batt_full", &full) ||
+            number < APP_BATTERY_MV_MIN || number > APP_BATTERY_MV_MAX ||
+            full < APP_BATTERY_MV_MIN || full > APP_BATTERY_MV_MAX) {
+            bad = "battery_calibration";
+        } else {
+            candidate.battery_empty_mv = (int32_t)number;
+            candidate.battery_full_mv = (int32_t)full;
         }
     }
     if (bad == NULL) {

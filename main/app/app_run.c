@@ -40,6 +40,7 @@
 #include "nvs_flash.h"
 
 #include "app_buffer.h"
+#include "app_battery.h"
 #include "app_display.h"
 #include "app_net.h"
 #include "aht20.h"
@@ -615,9 +616,11 @@ static void measure_once(void)
         app_format_centi(air_rh, sizeof(air_rh), sample.air_rh_centi_pct);
     }
     ESP_LOGI(TAG, "#%" PRIu32 " %s  soil=%d mV (%d %%) %s C  air=%s C %s %%RH  "
-                  "vbat=%d mV  usb=%d  charger=%s",
+                  "vbat=%d mV (%d %%)  usb=%d  charger=%s",
              sample.sequence, decision_name(decision), sample.soil_mv,
              sample.soil_percent, soil_t, air_t, air_rh, sample.battery_mv,
+             app_battery_percent(sample.battery_mv, app_settings()->battery_empty_mv,
+                                 app_settings()->battery_full_mv),
              sample.usb_present, bq25186_charge_state_name(charge_state));
 
     if (decision == CYCLE_LOW_BATTERY) {
