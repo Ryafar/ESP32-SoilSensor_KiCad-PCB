@@ -142,8 +142,8 @@ bring-up task switches. Each cycle the device stays awake for 10 s, then enters
 deep sleep for up to 10 s. It wakes on the 10 s timer or on a charger `/INT`
 pulse (K3 or any other charger event). Light sleep is not tested.
 
-`SLEEP_TEST_USE_LP_CORE` in `main/bringup/sleep_test_task.h` selects how `/INT`
-wakes the chip:
+`CHARGER_INT_USE_LP_CORE` in `main/config.h` selects how `/INT` wakes the
+chip, in both the application and the sleep test:
 
 | Value | Wake source | Needs the 100 nF rework |
 | ----- | ----------- | ----------------------- |

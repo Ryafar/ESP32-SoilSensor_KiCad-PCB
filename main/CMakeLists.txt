@@ -32,7 +32,7 @@ if(FIRMWARE_HALF STREQUAL "app" AND NOT EXISTS "${CMAKE_CURRENT_LIST_DIR}/secret
             "main/secrets.h and fill in your WiFi and MQTT details.")
 endif()
 
-# A newly added file under main/ or under the selected half is invisible until
+# A newly added file under main/, wakeup/ or the selected half is invisible until
 # cmake runs again, and the symptom is an "undefined reference" at link while
 # the header resolves fine - INCLUDE_DIRS names a directory, so headers need no
 # reconfigure. Run `idf.py reconfigure` after adding a file, such as a new
@@ -41,13 +41,11 @@ endif()
 # REQUIRES covers both halves. Listing a component the running half never calls
 # costs nothing in the image - nothing references it, so the linker leaves it
 # out - and trimming the list per half would be one more thing to keep in sync.
-idf_component_register(SRC_DIRS "." "${FIRMWARE_HALF}"
-                       INCLUDE_DIRS "." "${FIRMWARE_HALF}"
+idf_component_register(SRC_DIRS "." "${FIRMWARE_HALF}" "wakeup"
+                       INCLUDE_DIRS "." "${FIRMWARE_HALF}" "wakeup"
                        REQUIRES rgb bq25186 battery soil eink aht20 tmp112
                                 esp_driver_i2c esp_driver_gpio esp_driver_ledc esp_timer esp_adc
                                 esp_wifi esp_netif esp_event nvs_flash espressif__mqtt
                                 esp_http_server esp_app_format bootloader_support espressif__qrcode ulp)
 
-if(FIRMWARE_HALF STREQUAL "bringup")
-    ulp_embed_binary(ulp_sleep "ulp/sleep_wakeup.c" "bringup/sleep_test_task.c")
-endif()
+ulp_embed_binary(ulp_sleep "ulp/sleep_wakeup.c" "wakeup/charger_wakeup.c")

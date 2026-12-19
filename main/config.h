@@ -13,7 +13,8 @@
  * main/app/app_run.c - deep sleep on or off, ship mode armed, the radio, and
  * the bench overrides that fake a flat cell. This file answers "what is
  * wired where and at which voltage"; that block answers "what does the
- * firmware do with it".
+ * firmware do with it". The charger wake method below is a board assembly
+ * choice: it must match whether the /INT pulse-stretching capacitor is fitted.
  */
 #pragma once
 
@@ -113,6 +114,13 @@
  * charger - and through its TS/MR pin the K3 button - can wake the chip from
  * deep sleep. GPIO20 now only reaches solder pad H4. */
 #define PIN_CHARGER_INT     2   // input, active low, 10k pull-up on the board
+/* 1: LP core catches the short /INT pulse without board rework.
+ * 0: EXT1 wake requires 100 nF from /INT to GND to stretch the pulse.
+ * Applies to both the application and the bring-up sleep test. */
+#define CHARGER_INT_USE_LP_CORE 1
+#if CHARGER_INT_USE_LP_CORE != 0 && CHARGER_INT_USE_LP_CORE != 1
+#error "CHARGER_INT_USE_LP_CORE must be 0 or 1"
+#endif
 #define PIN_CHARGE_EN      21   // /CE, 10k pull-DOWN on the board since rev 0.2.0
 #define PIN_POWER_GOOD     22   // input, 10k pull-up on the board
 #define PIN_BAT_MEAS        0   // ADC input, behind the divider

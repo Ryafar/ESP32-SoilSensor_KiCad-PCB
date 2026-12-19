@@ -10,7 +10,7 @@ CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 # enable. See docs/hardware/hardware-info.md §2.
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 
-# The bring-up sleep test uses the LP core to detect the charger interrupt.
+# The application and bring-up sleep test can use the LP core for /INT.
 CONFIG_ULP_COPROC_ENABLED=y
 CONFIG_ULP_COPROC_TYPE_LP_CORE=y
 CONFIG_ULP_COPROC_RESERVE_MEM=4096

@@ -48,6 +48,7 @@
 #include "app_setup.h"
 #include "battery.h"
 #include "bq25186.h"
+#include "charger_wakeup.h"
 #include "config.h"
 #include "rgb.h"
 #include "soil.h"
@@ -823,10 +824,11 @@ static void enter_deep_sleep(bool keep_schedule)
     if (gpio_get_level(PIN_CHARGER_INT) == 0) {
         ESP_LOGW(TAG, "/INT is low before sleep - K3 wake disabled for this cycle");
     } else {
-        const esp_err_t err = esp_sleep_enable_ext1_wakeup_io(1ULL << PIN_CHARGER_INT,
-                                                              ESP_EXT1_WAKEUP_ANY_LOW);
+        const esp_err_t err = charger_wakeup_arm();
         if (err == ESP_OK) {
             button_wake = true;
+            ESP_LOGI(TAG, "/INT wake armed via %s",
+                     CHARGER_INT_USE_LP_CORE ? "LP core" : "EXT1 (100 nF required)");
         } else {
             ESP_LOGW(TAG, "could not arm the K3 wake: %s", esp_err_to_name(err));
         }
@@ -1079,12 +1081,17 @@ static void log_boot_reason(esp_reset_reason_t reset, uint32_t causes)
 
 void app_run(void)
 {
+    const esp_reset_reason_t reset_reason = esp_reset_reason();
+    const uint32_t wake_causes = esp_sleep_get_wakeup_causes();
+    /* Stop an LP wake program before the debug delay or any GPIO users. */
+    const esp_err_t wake_release_err = charger_wakeup_release();
+    if (wake_release_err != ESP_OK) {
+        ESP_LOGE(TAG, "could not release /INT wake: %s", esp_err_to_name(wake_release_err));
+    }
 #if APP_DEBUG_WAIT_FOR_MONITOR_MS
     vTaskDelay(pdMS_TO_TICKS(APP_DEBUG_WAIT_FOR_MONITOR_MS));
 #endif
     ESP_LOGI(TAG, "soil sensor firmware, application build");
-    const esp_reset_reason_t reset_reason = esp_reset_reason();
-    const uint32_t wake_causes = esp_sleep_get_wakeup_causes();
     log_boot_reason(reset_reason, wake_causes);
     /* NVS before the settings, the settings before the drivers: which optional
      * sensors to bring up, the calibration and the charge current are all
@@ -1132,7 +1139,7 @@ void app_run(void)
 
     run_setup_if_due(reset_reason == ESP_RST_DEEPSLEEP, s_force_report);
 
-    /* Only two wake sources are ever armed, the timer and ext1 on /INT, so a
+    /* Only two wake sources are ever armed, the timer and /INT, so a
      * deep-sleep wake that is not the timer is /INT - whatever the cause
      * bitmap says. It says little: measured on rev 0.2.0, a 128 us pulse that
      * did not wake left EXT1 set next to TIMER, and the stretched pulse

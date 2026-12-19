@@ -23,6 +23,8 @@ main/
   config.h            pin map and system constants - single source of truth
   bringup/            hardware checks, one *_test_task per question; throwaway
   app/                the real firmware; a placeholder so far
+  wakeup/             shared charger /INT wakeup setup for app and bring-up
+  ulp/                LP-core program that wakes the main processor
 components/
   rgb/                WL-ICLED status LED, on top of espressif/led_strip
   bq25186/            I2C battery charger

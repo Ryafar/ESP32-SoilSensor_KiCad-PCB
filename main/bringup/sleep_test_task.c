@@ -11,20 +11,9 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include "charger_wakeup.h"
 #include "config.h"
 #include "rgb.h"
-
-/* How the sleep test wakes on the charger's /INT pin during deep sleep.
- *   1 = the LP core watches the pin and wakes the main CPU. Catches the
- *       unstretched 128 us pulse, no rework needed.
- *   0 = EXT1 wake-up. Needs the pulse stretched by the 100 nF rework. */
-#define SLEEP_TEST_USE_LP_CORE 1
-
-#if SLEEP_TEST_USE_LP_CORE
-#include "driver/rtc_io.h"
-#include "hal/rtc_io_ll.h"
-#include "ulp_lp_core.h"
-#endif
 
 static const char *TAG = "sleep_test";
 
@@ -40,54 +29,6 @@ static const char *TAG = "sleep_test";
 #define SLEEP_TEST_MAGIC  0x534C5054U
 
 static RTC_DATA_ATTR uint32_t s_deep_sleep_magic;
-
-#if SLEEP_TEST_USE_LP_CORE
-
-extern const uint8_t ulp_sleep_bin_start[] asm("_binary_ulp_sleep_bin_start");
-extern const uint8_t ulp_sleep_bin_end[] asm("_binary_ulp_sleep_bin_end");
-
-static void arm_int_wakeup(void)
-{
-    ESP_ERROR_CHECK(ulp_lp_core_load_binary(ulp_sleep_bin_start,
-                                           ulp_sleep_bin_end - ulp_sleep_bin_start));
-    ESP_ERROR_CHECK(rtc_gpio_init(PIN_CHARGER_INT));
-    ESP_ERROR_CHECK(rtc_gpio_set_direction(PIN_CHARGER_INT, RTC_GPIO_MODE_INPUT_ONLY));
-    ESP_ERROR_CHECK(rtc_gpio_pulldown_dis(PIN_CHARGER_INT));
-    ESP_ERROR_CHECK(rtc_gpio_pullup_dis(PIN_CHARGER_INT));
-    /* A stale edge would wake the LP core the moment it starts. */
-    rtcio_ll_clear_interrupt_status();
-    ESP_ERROR_CHECK(rtc_gpio_wakeup_enable(PIN_CHARGER_INT, GPIO_INTR_NEGEDGE));
-    ESP_ERROR_CHECK(esp_sleep_enable_ulp_wakeup());
-
-    ulp_lp_core_cfg_t cfg = {
-        .wakeup_source = ULP_LP_CORE_WAKEUP_SOURCE_LP_IO,
-    };
-    ESP_ERROR_CHECK(ulp_lp_core_run(&cfg));
-}
-
-/* The LP core keeps running across the wake; stop it and give the pin back to
- * the digital GPIO matrix. */
-static void release_int_wakeup(void)
-{
-    ulp_lp_core_stop();
-    ESP_ERROR_CHECK(rtc_gpio_wakeup_disable(PIN_CHARGER_INT));
-    rtcio_ll_clear_interrupt_status();
-    ESP_ERROR_CHECK(rtc_gpio_deinit(PIN_CHARGER_INT));
-}
-
-#else
-
-static void arm_int_wakeup(void)
-{
-    ESP_ERROR_CHECK(esp_sleep_enable_ext1_wakeup_io(1ULL << PIN_CHARGER_INT,
-                                                   ESP_EXT1_WAKEUP_ANY_LOW));
-}
-
-static void release_int_wakeup(void)
-{
-}
-
-#endif
 
 static void log_heartbeat(TickType_t *last, const char *state)
 {
@@ -108,7 +49,7 @@ static bool woke_on_int(esp_reset_reason_t reset_reason)
                       s_deep_sleep_magic == SLEEP_TEST_MAGIC;
     ESP_LOGI(TAG, "start: reset reason=%d, test marker=%s, /INT wake via %s",
              (int)reset_reason, ours ? "present" : "absent",
-             SLEEP_TEST_USE_LP_CORE ? "LP core" : "EXT1");
+             CHARGER_INT_USE_LP_CORE ? "LP core" : "EXT1");
     s_deep_sleep_magic = 0;
     if (!ours) {
         return false;
@@ -180,7 +121,7 @@ static void enter_deep_sleep(void)
              gpio_get_level(PIN_CHARGER_INT), gpio_get_level(PIN_USER_BUTTON), SLEEP_TIME_S);
     ESP_ERROR_CHECK(rgb_deinit());
     ESP_ERROR_CHECK(esp_sleep_enable_timer_wakeup(SLEEP_TIME_US));
-    arm_int_wakeup();
+    ESP_ERROR_CHECK(charger_wakeup_arm());
     s_deep_sleep_magic = SLEEP_TEST_MAGIC;
     ESP_LOGI(TAG, "entering deep sleep; the device restarts on wake");
     esp_deep_sleep_start();
@@ -191,7 +132,7 @@ void sleep_test_task(void *arg)
     const rgb_config_t *rgb_cfg = arg;
     const bool int_wake = woke_on_int(esp_reset_reason());
 
-    release_int_wakeup();
+    ESP_ERROR_CHECK(charger_wakeup_release());
     const gpio_config_t inputs = {
         .pin_bit_mask = (1ULL << PIN_CHARGER_INT) | (1ULL << PIN_USER_BUTTON),
         .mode = GPIO_MODE_INPUT,

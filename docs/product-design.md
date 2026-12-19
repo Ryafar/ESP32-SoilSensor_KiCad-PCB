@@ -99,6 +99,12 @@ persistent tasks. The application is a linear sequence that runs from the top on
 every wake, and the only thing that carries across is what was deliberately put
 in RTC memory (§4).
 
+`CHARGER_INT_USE_LP_CORE` in `main/config.h` selects the `/INT` wake method.
+The default, `1`, uses the LP core to catch the short charger pulse without
+rework. Set it to `0` for EXT1 only when a 100 nF capacitor is fitted from
+`/INT` to GND; the unstretched pulse does not reliably wake EXT1. Charger
+events as well as K3 can wake the board.
+
 ```
 WAKE (RTC timer)  or  K3 / charger event (/INT on GPIO2)
   or  COLD BOOT (USB inserted, reset, exit from ship mode)
