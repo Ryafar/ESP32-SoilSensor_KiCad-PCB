@@ -136,6 +136,39 @@ to the TS fault in FLAG0.
 
 For rev 0.3.0: place the 100 nF on `/INT` in the schematic (not on TS/MR).
 
+**Sleep test:** Set `RUN_BRINGUP` in `main/main.c` and `RUN_SLEEP_TEST` in
+`main/bringup/bringup.c` to 1. The sleep test runs alone, overriding the other
+bring-up task switches. Each cycle the device stays awake for 10 s, then enters
+deep sleep for up to 10 s. It wakes on the 10 s timer or on a charger `/INT`
+pulse (K3 or any other charger event). Light sleep is not tested.
+
+`SLEEP_TEST_USE_LP_CORE` in `main/bringup/sleep_test_task.h` selects how `/INT`
+wakes the chip:
+
+| Value | Wake source | Needs the 100 nF rework |
+| ----- | ----------- | ----------------------- |
+| 1 (default) | LP core watches GPIO2 for a falling edge and wakes the main CPU | No - reported working on the unmodified board |
+| 0 | EXT1 `ANY_LOW` on GPIO2 | Yes, see above |
+
+The LP-core variant reserves 4096 bytes of LP RAM (`sdkconfig.defaults`) and
+embeds the small LP program in `main/ulp/sleep_wakeup.c`.
+
+LED: green while awake after a timer wake or fresh boot, red for 1 s (then
+green) after an `/INT` wake, white when the test has been stopped, off during
+sleep. K2 cannot wake deep sleep. An awake heartbeat logs the input levels
+about once per second.
+
+To flash without the device sleeping, wake it with K3 or wait for the timer,
+then press K2 during the 10 s awake pause. The test stops and the device stays
+awake with the LED white until reset. If the USB port is gone, hold K2 and
+press RESET, then pick the new COM port.
+
+Deep sleep restarts the ESP32 and disconnects the USB monitor, so reconnect it
+after each wake. The log shows the reset reason, raw wake-cause bitmap, timer,
+LP-core and EXT1 status, and the input levels. A deep-sleep wake without a
+timer bit is reported as `/INT`, because an EXT1 wake can carry no cause bit.
+The input levels are snapshots, so a short pulse may already have ended.
+
 ## 5. RGB LED and K2
 
 Colour cycle red → green → blue → off on GPIO15, supply switched by Q3 on

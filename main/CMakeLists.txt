@@ -35,7 +35,8 @@ endif()
 # A newly added file under main/ or under the selected half is invisible until
 # cmake runs again, and the symptom is an "undefined reference" at link while
 # the header resolves fine - INCLUDE_DIRS names a directory, so headers need no
-# reconfigure. Run `idf.py reconfigure` after adding a file, or touch this file.
+# reconfigure. Run `idf.py reconfigure` after adding a file, such as a new
+# bring-up test, or touch this file.
 #
 # REQUIRES covers both halves. Listing a component the running half never calls
 # costs nothing in the image - nothing references it, so the linker leaves it
@@ -45,4 +46,8 @@ idf_component_register(SRC_DIRS "." "${FIRMWARE_HALF}"
                        REQUIRES rgb bq25186 battery soil eink aht20 tmp112
                                 esp_driver_i2c esp_driver_gpio esp_driver_ledc esp_timer esp_adc
                                 esp_wifi esp_netif esp_event nvs_flash espressif__mqtt
-                                esp_http_server esp_app_format bootloader_support espressif__qrcode)
+                                esp_http_server esp_app_format bootloader_support espressif__qrcode ulp)
+
+if(FIRMWARE_HALF STREQUAL "bringup")
+    ulp_embed_binary(ulp_sleep "ulp/sleep_wakeup.c" "bringup/sleep_test_task.c")
+endif()

@@ -31,6 +31,7 @@
 #include "i2c_scan.h"
 #include "rgb.h"
 #include "rgb_test_task.h"
+#include "sleep_test_task.h"
 #include "soil_test_task.h"
 #include "tmp112_test_task.h"
 #include "wifi_test_task.h"
@@ -41,6 +42,8 @@ static const char *TAG = "bringup";
 #define RGB_TEST_TASK_PRIO 3
 #define CHARGER_TEST_TASK_STACK 3072
 #define CHARGER_TEST_TASK_PRIO 3
+#define SLEEP_TEST_TASK_STACK 3072
+#define SLEEP_TEST_TASK_PRIO 3
 /* The panel driver blocks on BUSY rather than recursing, so the stack only has
  * to carry the init sequence and the log calls. The framebuffer is on the
  * heap. */
@@ -71,16 +74,18 @@ static const char *TAG = "bringup";
  * be compared line by line. WiFi stays off: transmit bursts warm the board and
  * would skew the air temperature. */
 #define RUN_RGB_TEST     0
-#define RUN_CHARGER_TEST 0
+#define RUN_CHARGER_TEST 1
 #define RUN_EINK_TEST    0  // selected EINK_PANEL_* in eink_panel.h, BUSY on GPIO17
 #define RUN_SOIL_TEST    0
-#define RUN_AHT20_TEST   1
-#define RUN_TMP112_TEST  1
+#define RUN_AHT20_TEST   0
+#define RUN_TMP112_TEST  0
 /* Needs a cell attached, otherwise it only logs -1. Also reconfigures the
  * charger's INT pin without an interrupt, which would silence the charger
  * test's /INT listener - run one or the other. */
 #define RUN_BATTERY_TEST 0
 #define RUN_WIFI_TEST    0
+/* The sleep test runs alone and takes precedence over all other switches. */
+#define RUN_SLEEP_TEST   1
 
 #if RUN_BATTERY_TEST && RUN_CHARGER_TEST
 #error "battery and charger tests both configure the /INT pin - pick one"
@@ -158,6 +163,15 @@ static esp_err_t init_adc(void)
 void bringup_run(void)
 {
     ESP_LOGI(TAG, "soil sensor firmware, bring-up build");
+
+#if RUN_SLEEP_TEST
+    ESP_LOGI(TAG, "sleep test selected; other bring-up tasks are disabled");
+    if (xTaskCreate(sleep_test_task, "sleep_test", SLEEP_TEST_TASK_STACK, (void *)&s_rgb_cfg,
+                    SLEEP_TEST_TASK_PRIO, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "could not start sleep test task");
+    }
+    return;
+#endif
 
     ESP_ERROR_CHECK(rgb_init(&s_rgb_cfg));
 

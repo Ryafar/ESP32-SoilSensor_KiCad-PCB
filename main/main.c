@@ -22,7 +22,7 @@
  * this build is concerned. Keep it as a literal `#define X 0|1` on one line:
  * main/CMakeLists.txt greps for exactly that and fails the build if it is
  * gone. */
-#define RUN_BRINGUP 0
+#define RUN_BRINGUP 1
 
 #if RUN_BRINGUP
 #include "bringup.h"
