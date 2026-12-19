@@ -1170,37 +1170,37 @@ void app_run(void)
     return;
 #endif
 
-if (app_settings()->deep_sleep) {
-    }
-    /* /INT also pulses for charger events - USB plugged or pulled, a fault.
-     * Those are logged above and are not worth a measurement: back to sleep
-     * until the one that was already due. */
-    const bool int_only = int_wake;
-    if (int_only && !s_force_report) {
-        ESP_LOGI(TAG, "/INT without a K3 press - charger event, not measuring");
-        enter_deep_sleep(true);
-    }
+    if (app_settings()->deep_sleep) {
+        /* /INT also pulses for charger events - USB plugged or pulled, a fault.
+         * Those are logged above and are not worth a measurement: back to sleep
+         * until the one that was already due. */
 
-    /* Now, and not inside measure_once(): on a publish cycle the radio comes
-     * up next, and the air reading has to be taken before it does. */
-    read_climate();
+        const bool int_only = int_wake;
+        if (int_only && !s_force_report) {
+            ESP_LOGI(TAG, "/INT without a K3 press - charger event, not measuring");
+            enter_deep_sleep(true);
+        }
 
-    /* Same predicate as measure_once() uses, one cycle ahead of the counter:
-     * the radio has to be up before the sample exists. */
-    const bool publish_cycle = s_force_report || is_reporting_cycle(s_measurements + 1);
-    if (publish_cycle) {
-        start_network();
-    }
+        /* Now, and not inside measure_once(): on a publish cycle the radio comes
+         * up next, and the air reading has to be taken before it does. */
+        read_climate();
 
-    measure_once();
+        /* Same predicate as measure_once() uses, one cycle ahead of the counter:
+         * the radio has to be up before the sample exists. */
+        const bool publish_cycle = s_force_report || is_reporting_cycle(s_measurements + 1);
+        if (publish_cycle) {
+            start_network();
+        }
+
+        measure_once();
 
 #if APP_ENABLE_NETWORK
-    if (s_network_started) {
-        app_net_stop();
-    }
+        if (s_network_started) {
+            app_net_stop();
+        }
 #endif
 
-    enter_deep_sleep(false);
+        enter_deep_sleep(false);
     }
 
     start_network();

@@ -213,11 +213,10 @@ void app_settings_load(void)
                                        DEFAULT_SCREEN_CLIMATE);
     const char *src_batt = load_bool(nvs, have_nvs, KEY_SCREEN_BATT, &s->screen_battery_percent,
                                      DEFAULT_SCREEN_BATTERY_PERCENT);
-    const char *src_led_mode = load_u32(nvs, have_nvs, KEY_LED_MODE, &s->led_mode,
-                                        DEFAULT_LED_MODE, APP_LED_OFF, APP_LED_ALL);
-    const char *src_led_bright = load_u32(nvs, have_nvs, KEY_LED_BRIGHT, &s->led_brightness,
-                                          DEFAULT_LED_BRIGHTNESS, LED_BRIGHTNESS_MIN,
-                                          LED_BRIGHTNESS_MAX);
+    load_u32(nvs, have_nvs, KEY_LED_MODE, &s->led_mode,
+             DEFAULT_LED_MODE, APP_LED_OFF, APP_LED_ALL);
+    load_u32(nvs, have_nvs, KEY_LED_BRIGHT, &s->led_brightness,
+             DEFAULT_LED_BRIGHTNESS, LED_BRIGHTNESS_MIN, LED_BRIGHTNESS_MAX);
     const char *src_interval = load_u32(nvs, have_nvs, KEY_INTERVAL, &s->interval_s,
                                         MEASUREMENT_INTERVAL_S, INTERVAL_MIN_S,
                                         INTERVAL_MAX_S);
@@ -266,7 +265,8 @@ void app_settings_load(void)
     ESP_LOGI(TAG, "name \"%s\" (%s) | soil temperature %s (%s), air %s (%s) | "
                   "screen: climate %s (%s), battery %% %s (%s)",
              s->device_name, src_name, s->soil_temperature ? "on" : "off", src_soil_t,
-             s->air ? "on" : "off", src_air);
+             s->air ? "on" : "off", src_air, s->screen_climate ? "on" : "off", src_screen,
+             s->screen_battery_percent ? "on" : "off", src_batt);
     ESP_LOGI(TAG, "every %" PRIu32 " s (%s), publish every %" PRIu32 " (%s), deep sleep %s (%s) "
                   "| battery %" PRIu32
                   " mAh (%s) | soil dry %" PRId32 " mV (%s), wet %" PRId32 " mV (%s)",
