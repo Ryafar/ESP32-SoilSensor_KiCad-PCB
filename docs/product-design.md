@@ -474,26 +474,29 @@ Three properties of the board make this work without any extra part:
 
 ### 8.3 What the user sees
 
-1. The device opens its own access point `SoilSensor-xxxxxx` (the last three MAC
-   bytes, the same suffix as the MQTT device id), WPA2-protected.
+1. The device first tries the configured WiFi network. If it cannot connect,
+   it opens the WPA2-protected access point `SoilSensor-xxxxxx` (the last
+   three MAC bytes, the same suffix as the MQTT device id).
 2. **The password is per device, not per session.** It is generated on first
    start and stored in NVS, because a QR code drawn before shipping has to stay
    valid however long the box sits on a shelf. After every successful save a
    new one is generated. A QR code someone photographed, or the one on the
    packaging, then does not open the next setup session.
-3. The screen shows a QR code in the standard WiFi format
-   (`WIFI:T:WPA;S:<ssid>;P:<password>;;`), and below it the SSID, the password
-   and `http://192.168.4.1` as text, for phones whose camera does not read QR
-   codes, plus "Hold the button to start", because this is also the screen the
-   box is opened to. Black on white: the panel's sharpest contrast, and it stays
-   readable with the rail off.
-4. Scanning joins the phone to the access point. A DNS server answering every
-   name with 192.168.4.1 makes the phone open the setup page by itself, the way
-   a hotel WiFi login does. If it does not, the URL works.
+3. On the configured WiFi the screen shows the setup page's URL as a QR code.
+   In access-point mode it first shows a WiFi-join QR code, then changes to the
+   page's URL after a phone connects.
+4. Open the URL from the QR code or enter the IP address below it in a browser.
 5. The page is one form served from flash. It references nothing external,
    because a phone on the device's access point has no internet.
-6. **Save** validates the form, writes NVS, shows "saved" on the page and the
-   screen, and restarts the device into normal operation.
+6. **Save** validates the form, writes NVS, shows "saved" on the page and
+   restarts the device into normal operation.
+
+The setup screen shows the current IPv4 address in red below the QR code and
+“PRESS K2 TO CANCEL” in dithered grey. On a monochrome panel the address is
+black instead of red. A fresh K2 press cancels setup without changing settings
+and restarts the normal cycle; release K2 first if it was held to enter setup.
+A save already in progress may still complete. A press during an e-paper
+refresh is remembered and acted on when the refresh finishes.
 
 ### 8.4 What can be set
 

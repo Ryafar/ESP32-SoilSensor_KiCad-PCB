@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "bootloader_random.h"
+#include "driver/gpio.h"
 #include "esp_app_desc.h"
 #include "esp_check.h"
 #include "esp_event.h"
@@ -20,7 +21,9 @@
 #include "freertos/event_groups.h"
 
 #include "app_display.h"
+#include "app_setup_button.h"
 #include "app_settings.h"
+#include "config.h"
 #include "soil.h"
 
 static const char *TAG = "app_setup";
@@ -53,6 +56,9 @@ static const char *TAG = "app_setup";
 #define JOINED_BIT BIT1 // a phone joined the access point
 #define STA_UP_BIT BIT2   // joined the configured network and got an address
 #define STA_FAIL_BIT BIT3 // gave up joining it
+#define CANCEL_BIT BIT4
+#define K2_POLL_MS 20
+#define K2_TASK_STACK 2048
 
 /* The configured network is tried before the access point is opened. */
 #define STA_CONNECT_TIMEOUT_MS 20000
@@ -61,9 +67,30 @@ static const char *TAG = "app_setup";
 /* What the second screen points at. A QR code of a URL opens the browser from
  * the camera app, which saves typing an address on a phone - and typing it
  * wrong, or getting "https://" put in front of it. */
-#define SETUP_PAGE_URL "http://192.168.4.1/"
+#define SETUP_AP_IP "192.168.4.1"
+#define SETUP_PAGE_URL "http://" SETUP_AP_IP "/"
 
 static EventGroupHandle_t s_events;
+
+/* K2 may still be held from the gesture that entered setup. Require a stable
+ * release before accepting a new press, including during a panel refresh. */
+static void cancel_button_task(void *arg)
+{
+    setup_button_t button = {0};
+    for (;;) {
+        const bool down = gpio_get_level(PIN_USER_BUTTON) == 0;
+        if (setup_button_update(&button, down)) {
+            ESP_LOGI(TAG, "K2 pressed - cancelling setup");
+            xEventGroupSetBits(s_events, CANCEL_BIT);
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(K2_POLL_MS));
+    }
+    /* The owner deletes the task after the session and HTTP handlers stop. */
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+}
 
 /* ---------------------------------------------------------------------------
  * Small text helpers
@@ -628,12 +655,17 @@ static esp_err_t handle_save(httpd_req_t *req)
         return send_form(req, &candidate, stored, bad);
     }
 
+    if (xEventGroupGetBits(s_events) & CANCEL_BIT) {
+        httpd_resp_set_status(req, "409 Conflict");
+        return httpd_resp_sendstr(req, "Setup was cancelled; settings were not saved.");
+    }
     const esp_err_t err = app_settings_save(&candidate);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "saving failed: %s", esp_err_to_name(err));
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "saving failed");
         return ESP_FAIL;
     }
+    xEventGroupSetBits(s_events, SAVED_BIT);
 
     httpd_resp_set_type(req, "text/html");
     send(req, PAGE_HEAD);
@@ -649,7 +681,6 @@ static esp_err_t handle_save(httpd_req_t *req)
               "</small></p></body></html>");
     httpd_resp_sendstr_chunk(req, NULL);
 
-    xEventGroupSetBits(s_events, SAVED_BIT);
     return ESP_OK;
 }
 
@@ -778,12 +809,13 @@ static esp_err_t start_station(const char *ssid, const char *password, char *ip,
         goto fail;
     }
 
-    const EventBits_t bits = xEventGroupWaitBits(s_events, STA_UP_BIT | STA_FAIL_BIT, pdFALSE,
-                                                 pdFALSE, pdMS_TO_TICKS(STA_CONNECT_TIMEOUT_MS));
-    if (bits & STA_UP_BIT) {
+    const EventBits_t bits = xEventGroupWaitBits(s_events, STA_UP_BIT | STA_FAIL_BIT | CANCEL_BIT,
+                                                 pdFALSE, pdFALSE,
+                                                 pdMS_TO_TICKS(STA_CONNECT_TIMEOUT_MS));
+    if (!(bits & CANCEL_BIT) && (bits & STA_UP_BIT)) {
         return ESP_OK;
     }
-    err = ESP_ERR_TIMEOUT;
+    err = (bits & CANCEL_BIT) ? ESP_ERR_INVALID_STATE : ESP_ERR_TIMEOUT;
 
 fail:
     if (ip_handler != NULL) {
@@ -857,13 +889,8 @@ static httpd_handle_t start_server(void)
     return server;
 }
 
-app_setup_result_t app_setup_run(void)
+static app_setup_result_t run_setup_session(void)
 {
-    s_events = xEventGroupCreate();
-    if (s_events == NULL) {
-        return APP_SETUP_FAILED;
-    }
-
     /* The same suffix as the MQTT device id (app_net.c), so the access point,
      * the Home Assistant device and the label on a board can be matched. */
     uint8_t mac[6] = {0};
@@ -895,6 +922,12 @@ app_setup_result_t app_setup_run(void)
         ESP_LOGI(TAG, "trying WiFi \"%s\" before opening the access point", current->wifi_ssid);
         const esp_err_t sta_err =
             start_station(current->wifi_ssid, current->wifi_password, sta_ip, sizeof(sta_ip));
+        if (xEventGroupGetBits(s_events) & CANCEL_BIT) {
+            if (sta_err == ESP_OK) {
+                esp_wifi_stop();
+            }
+            return APP_SETUP_CANCELLED;
+        }
         station = sta_err == ESP_OK;
         if (!station) {
             ESP_LOGW(TAG, "could not join \"%s\" (%s) - opening the access point",
@@ -902,9 +935,18 @@ app_setup_result_t app_setup_run(void)
         }
     }
 
-    if (!station && start_access_point(ssid, password) != ESP_OK) {
-        ESP_LOGE(TAG, "access point did not start");
-        return APP_SETUP_FAILED;
+    if (!station) {
+        if (xEventGroupGetBits(s_events) & CANCEL_BIT) {
+            return APP_SETUP_CANCELLED;
+        }
+        if (start_access_point(ssid, password) != ESP_OK) {
+            ESP_LOGE(TAG, "access point did not start");
+            return APP_SETUP_FAILED;
+        }
+    }
+    if (xEventGroupGetBits(s_events) & CANCEL_BIT) {
+        esp_wifi_stop();
+        return APP_SETUP_CANCELLED;
     }
 
     httpd_handle_t server = start_server();
@@ -920,7 +962,7 @@ app_setup_result_t app_setup_run(void)
         snprintf(url, sizeof(url), "http://%s/", sta_ip);
         ESP_LOGW(TAG, "SETUP MODE: on WiFi \"%s\", open %s - %d min", current->wifi_ssid, url,
                  SESSION_TIMEOUT_MS / 60000);
-        app_display_show_setup(url);
+        app_display_show_setup(url, sta_ip);
         url_shown = true;
     } else {
         /* Printed on purpose: this is the password the screen shows anyone
@@ -937,7 +979,7 @@ app_setup_result_t app_setup_run(void)
         // every character escaped 126, ";;" 2 - so nothing is ever cut.
         char qr_text[192];
         build_wifi_qr(qr_text, sizeof(qr_text), ssid, password);
-        app_display_show_setup(qr_text);
+        app_display_show_setup(qr_text, SETUP_AP_IP);
     }
 
     /* Two screens, one way: the WiFi code until the first phone joins, then
@@ -951,27 +993,76 @@ app_setup_result_t app_setup_run(void)
         if ((int32_t)(deadline - now) <= 0) {
             break;
         }
-        const EventBits_t wait_for = SAVED_BIT | (url_shown ? 0 : JOINED_BIT);
+        const EventBits_t wait_for = SAVED_BIT | CANCEL_BIT | (url_shown ? 0 : JOINED_BIT);
         const EventBits_t bits =
             xEventGroupWaitBits(s_events, wait_for, pdFALSE, pdFALSE, deadline - now);
         if (bits & SAVED_BIT) {
             saved = true;
             break;
         }
+        if (bits & CANCEL_BIT) {
+            break;
+        }
         if (!url_shown && (bits & JOINED_BIT)) {
             url_shown = true;
             ESP_LOGI(TAG, "showing the setup page's QR code");
-            app_display_show_setup(SETUP_PAGE_URL);
+            app_display_show_setup(SETUP_PAGE_URL, SETUP_AP_IP);
         }
     }
     if (saved) {
         vTaskDelay(pdMS_TO_TICKS(SAVED_PAGE_GRACE_MS));
-    } else {
-        ESP_LOGW(TAG, "no settings saved within %d min - nothing changed",
-                 SESSION_TIMEOUT_MS / 60000);
     }
 
     httpd_stop(server);
     esp_wifi_stop();
-    return saved ? APP_SETUP_SAVED : APP_SETUP_TIMED_OUT;
+    /* A save already being handled may finish while cancellation stops the
+     * server. Report that committed save, never claim it was discarded. */
+    const EventBits_t final_bits = xEventGroupGetBits(s_events);
+    if (saved || (final_bits & SAVED_BIT)) {
+        return APP_SETUP_SAVED;
+    }
+    if (final_bits & CANCEL_BIT) {
+        return APP_SETUP_CANCELLED;
+    }
+    ESP_LOGW(TAG, "no settings saved within %d min - nothing changed",
+             SESSION_TIMEOUT_MS / 60000);
+    return APP_SETUP_TIMED_OUT;
+}
+
+app_setup_result_t app_setup_run(void)
+{
+    s_events = xEventGroupCreate();
+    if (s_events == NULL) {
+        ESP_LOGE(TAG, "could not create setup event group");
+        return APP_SETUP_FAILED;
+    }
+    const gpio_config_t button = {
+        .pin_bit_mask = 1ULL << PIN_USER_BUTTON,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+    };
+    const esp_err_t err = gpio_config(&button);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "could not configure K2: %s", esp_err_to_name(err));
+        vEventGroupDelete(s_events);
+        return APP_SETUP_FAILED;
+    }
+    TaskHandle_t button_task = NULL;
+    if (xTaskCreate(cancel_button_task, "setup_k2", K2_TASK_STACK, NULL, 3,
+                    &button_task) != pdPASS) {
+        ESP_LOGE(TAG, "could not start K2 monitor");
+        vEventGroupDelete(s_events);
+        return APP_SETUP_FAILED;
+    }
+    const app_setup_result_t result = run_setup_session();
+    if (gpio_get_level(PIN_USER_BUTTON) == 0) {
+        ESP_LOGI(TAG, "release K2 before restarting");
+        unsigned released = 0;
+        while (released < SETUP_BUTTON_STABLE_POLLS) {
+            released = gpio_get_level(PIN_USER_BUTTON) == 0 ? 0 : released + 1;
+            vTaskDelay(pdMS_TO_TICKS(K2_POLL_MS));
+        }
+    }
+    vTaskDelete(button_task);
+    return result;
 }

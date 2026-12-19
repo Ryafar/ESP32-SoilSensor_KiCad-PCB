@@ -143,7 +143,7 @@ static void panel_down(void)
     }
 }
 
-esp_err_t app_display_show_setup(const char *qr_text)
+esp_err_t app_display_show_setup(const char *qr_text, const char *ip)
 {
     esp_err_t err = panel_up();
     if (err != ESP_OK) {
@@ -152,7 +152,7 @@ esp_err_t app_display_show_setup(const char *qr_text)
     }
 
     const int64_t started_us = esp_timer_get_time();
-    err = app_screen_draw_setup(qr_text);
+    err = app_screen_draw_setup(qr_text, ip);
     if (err == ESP_OK) {
         /* Full waveform: a QR code with ghosting of the moisture screen behind
          * it is the one picture on this device that has to be read by a

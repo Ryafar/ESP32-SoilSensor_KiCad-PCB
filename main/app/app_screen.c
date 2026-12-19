@@ -1,5 +1,7 @@
 #include "app_screen.h"
 
+#include <string.h>
+
 #include "app_battery.h"
 #include "app_settings.h"
 #include "config.h"
@@ -437,6 +439,70 @@ void app_screen_draw(const app_sample_t *sample, bool battery_low)
  * dusty screen in a plant pot is the normal case. Version 6 is far more than a
  * WiFi string needs and caps the encoder's buffers. */
 #define QR_MAX_VERSION 6
+#define SETUP_TEXT_AREA_H 34
+#define SETUP_FONT_SCALE 2
+#define SETUP_FONT_ADVANCE (5 * SETUP_FONT_SCALE)
+
+typedef struct {
+    char ch;
+    uint8_t rows[7];
+} setup_glyph_t;
+
+static const setup_glyph_t SETUP_GLYPHS[] = {
+    {' ', {0, 0, 0, 0, 0, 0, 0}},
+    {'.', {0, 0, 0, 0, 0, 6, 6}},
+    {'0', {6, 9, 9, 9, 9, 9, 6}},
+    {'1', {2, 6, 2, 2, 2, 2, 7}},
+    {'2', {6, 9, 1, 2, 4, 8, 15}},
+    {'3', {14, 1, 1, 6, 1, 1, 14}},
+    {'4', {2, 6, 10, 10, 15, 2, 2}},
+    {'5', {15, 8, 8, 14, 1, 1, 14}},
+    {'6', {6, 8, 8, 14, 9, 9, 6}},
+    {'7', {15, 1, 2, 2, 4, 4, 4}},
+    {'8', {6, 9, 9, 6, 9, 9, 6}},
+    {'9', {6, 9, 9, 7, 1, 1, 6}},
+    {'A', {6, 9, 9, 15, 9, 9, 9}},
+    {'C', {7, 8, 8, 8, 8, 8, 7}},
+    {'E', {15, 8, 8, 14, 8, 8, 15}},
+    {'K', {9, 10, 12, 8, 12, 10, 9}},
+    {'L', {8, 8, 8, 8, 8, 8, 15}},
+    {'N', {9, 13, 13, 11, 11, 9, 9}},
+    {'O', {6, 9, 9, 9, 9, 9, 6}},
+    {'P', {14, 9, 9, 14, 8, 8, 8}},
+    {'R', {14, 9, 9, 14, 12, 10, 9}},
+    {'S', {7, 8, 8, 6, 1, 1, 14}},
+    {'T', {15, 2, 2, 2, 2, 2, 2}},
+};
+
+static void draw_setup_text(const char *text, int y, eink_color_t color, bool dither)
+{
+    const int width = (int)strlen(text) * SETUP_FONT_ADVANCE - SETUP_FONT_SCALE;
+    int x = (EINK_CANVAS_WIDTH - width) / 2;
+    for (; *text != '\0'; text++, x += SETUP_FONT_ADVANCE) {
+        for (size_t i = 0; i < sizeof(SETUP_GLYPHS) / sizeof(SETUP_GLYPHS[0]); i++) {
+            if (SETUP_GLYPHS[i].ch != *text) {
+                continue;
+            }
+            for (int row = 0; row < 7; row++) {
+                for (int col = 0; col < 4; col++) {
+                    if (!(SETUP_GLYPHS[i].rows[row] & (1U << (3 - col)))) {
+                        continue;
+                    }
+                    for (int dy = 0; dy < SETUP_FONT_SCALE; dy++) {
+                        for (int dx = 0; dx < SETUP_FONT_SCALE; dx++) {
+                            const int px = x + col * SETUP_FONT_SCALE + dx;
+                            const int py = y + row * SETUP_FONT_SCALE + dy;
+                            if (!dither || ((px + py) & 1) == 0) {
+                                eink_canvas_pixel(px, py, color);
+                            }
+                        }
+                    }
+                }
+            }
+            break;
+        }
+    }
+}
 
 static void draw_qr(esp_qrcode_handle_t qr, void *user_data)
 {
@@ -444,15 +510,15 @@ static void draw_qr(esp_qrcode_handle_t qr, void *user_data)
     const int size = esp_qrcode_get_size(qr);
     /* Integer scale only: a module that is 5 pixels here and 6 there is a
      * code some phones refuse to read. */
-    const int short_side =
-        EINK_CANVAS_WIDTH < EINK_CANVAS_HEIGHT ? EINK_CANVAS_WIDTH : EINK_CANVAS_HEIGHT;
+    const int qr_height = EINK_CANVAS_HEIGHT - SETUP_TEXT_AREA_H;
+    const int short_side = EINK_CANVAS_WIDTH < qr_height ? EINK_CANVAS_WIDTH : qr_height;
     const int scale = short_side / (size + 2 * QR_QUIET_MODULES);
     if (scale < 1) {
         return;
     }
     const int qr_pixels = size * scale;
     const int origin_x = (EINK_CANVAS_WIDTH - qr_pixels) / 2;
-    const int origin_y = (EINK_CANVAS_HEIGHT - qr_pixels) / 2;
+    const int origin_y = (qr_height - qr_pixels) / 2;
 
     for (int y = 0; y < size; y++) {
         for (int x = 0; x < size; x++) {
@@ -465,8 +531,12 @@ static void draw_qr(esp_qrcode_handle_t qr, void *user_data)
     *drawn = true;
 }
 
-esp_err_t app_screen_draw_setup(const char *qr_text)
+esp_err_t app_screen_draw_setup(const char *qr_text, const char *ip)
 {
+    if (qr_text == NULL || ip == NULL || ip[0] == '\0' || strlen(ip) > 15 ||
+        strspn(ip, "0123456789.") != strlen(ip)) {
+        return ESP_ERR_INVALID_ARG;
+    }
     eink_canvas_clear(EINK_WHITE);
 
     bool drawn = false;
@@ -480,5 +550,10 @@ esp_err_t app_screen_draw_setup(const char *qr_text)
     if (err != ESP_OK) {
         return err;
     }
-    return drawn ? ESP_OK : ESP_ERR_INVALID_SIZE;
+    if (!drawn) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    draw_setup_text(ip, EINK_CANVAS_HEIGHT - 32, EINK_ACCENT, false);
+    draw_setup_text("PRESS K2 TO CANCEL", EINK_CANVAS_HEIGHT - 16, EINK_BLACK, true);
+    return ESP_OK;
 }

@@ -1021,6 +1021,9 @@ static void run_setup_if_due(bool deep_sleep_wake, bool k3_pressed)
     case APP_SETUP_TIMED_OUT:
         ESP_LOGI(TAG, "setup timed out, settings unchanged - restarting into the normal cycle");
         break;
+    case APP_SETUP_CANCELLED:
+        ESP_LOGI(TAG, "setup cancelled, settings unchanged - restarting into the normal cycle");
+        break;
     case APP_SETUP_FAILED:
         ESP_LOGE(TAG, "setup mode failed - restarting into the normal cycle");
         break;
