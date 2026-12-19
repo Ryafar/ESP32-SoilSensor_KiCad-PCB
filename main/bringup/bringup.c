@@ -34,6 +34,7 @@
 #include "sleep_test_task.h"
 #include "soil_test_task.h"
 #include "tmp112_test_task.h"
+#include "undervoltage_test_task.h"
 #include "wifi_test_task.h"
 
 static const char *TAG = "bringup";
@@ -49,6 +50,9 @@ static const char *TAG = "bringup";
  * heap. */
 #define EINK_TEST_TASK_STACK 4096
 #define EINK_TEST_TASK_PRIO 3
+/* Same panel work as the e-ink test, plus the screen drawing on the stack. */
+#define UNDERVOLTAGE_TEST_TASK_STACK 4096
+#define UNDERVOLTAGE_TEST_TASK_PRIO 3
 #define BATTERY_TEST_TASK_STACK 4096
 #define BATTERY_TEST_TASK_PRIO 3
 /* The scan blocks in this task and the results are sorted and formatted here,
@@ -74,8 +78,12 @@ static const char *TAG = "bringup";
  * be compared line by line. WiFi stays off: transmit bursts warm the board and
  * would skew the air temperature. */
 #define RUN_RGB_TEST     0
-#define RUN_CHARGER_TEST 1
+#define RUN_CHARGER_TEST 0
 #define RUN_EINK_TEST    0  // selected EINK_PANEL_* in eink_panel.h, BUSY on GPIO17
+/* Shows the low-battery skull with "BITTE AUFLADEN" for a simulated cell below
+ * BATTERY_SHIP_MODE_MV. Owns the panel like the e-ink test - run one or the
+ * other. */
+#define RUN_UNDERVOLTAGE_TEST 1
 #define RUN_SOIL_TEST    0
 #define RUN_AHT20_TEST   0
 #define RUN_TMP112_TEST  0
@@ -85,10 +93,13 @@ static const char *TAG = "bringup";
 #define RUN_BATTERY_TEST 0
 #define RUN_WIFI_TEST    0
 /* The sleep test runs alone and takes precedence over all other switches. */
-#define RUN_SLEEP_TEST   1
+#define RUN_SLEEP_TEST   0
 
 #if RUN_BATTERY_TEST && RUN_CHARGER_TEST
 #error "battery and charger tests both configure the /INT pin - pick one"
+#endif
+#if RUN_EINK_TEST && RUN_UNDERVOLTAGE_TEST
+#error "e-ink and undervoltage tests both own the panel - pick one"
 #endif
 
 #define I2C_TIMEOUT_MS 100
@@ -212,6 +223,11 @@ void bringup_run(void)
      * else in this build has a reason to wait that long. */
     xTaskCreate(eink_test_task, "eink_test", EINK_TEST_TASK_STACK, NULL,
                 EINK_TEST_TASK_PRIO, NULL);
+#endif
+
+#if RUN_UNDERVOLTAGE_TEST
+    xTaskCreate(undervoltage_test_task, "uv_test", UNDERVOLTAGE_TEST_TASK_STACK, NULL,
+                UNDERVOLTAGE_TEST_TASK_PRIO, NULL);
 #endif
 
 #if RUN_BATTERY_TEST

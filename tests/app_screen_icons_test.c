@@ -63,6 +63,9 @@ int main(void)
     CHECK(pixel(125, 83) == EINK_BLACK); // other eye socket
     CHECK(pixel(95, 128) == EINK_BLACK); // mouth
     CHECK(pixel(0, 0) == EINK_RED);      // low-battery border
+    CHECK(pixel(33, 168) == EINK_RED);   // "BITTE AUFLADEN": top of the B
+    CHECK(pixel(31, 168) == EINK_WHITE); // B has no pixel in its top-left corner
+    CHECK(pixel(31, 170) == EINK_RED);   // B stem
 
     app_screen_draw(&sample, false);
     CHECK(gray_icon(12, 10, 23, 34));   // header drop

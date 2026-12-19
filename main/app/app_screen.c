@@ -377,6 +377,14 @@ static void draw_climate_row(const app_sample_t *sample)
     }
 }
 
+/* The small bitmap font below, shared by the setup screen and the low-battery
+ * message. */
+#define SETUP_FONT_SCALE 2
+#define SETUP_FONT_ADVANCE (5 * SETUP_FONT_SCALE)
+#define SETUP_FONT_HEIGHT (7 * SETUP_FONT_SCALE)
+
+static void draw_setup_text(const char *text, int y, eink_color_t color);
+
 static void draw_empty_battery_skull(void)
 {
     const int short_side = EINK_CANVAS_WIDTH < EINK_CANVAS_HEIGHT
@@ -406,6 +414,11 @@ static void draw_empty_battery_skull(void)
     }
     eink_canvas_rect(0, 0, EINK_CANVAS_WIDTH, EINK_CANVAS_HEIGHT, ALERT_FRAME_THICKNESS,
                      EINK_ACCENT);
+
+    /* Centred in the space between the jaw and the frame. */
+    const int jaw_bottom = cy + radius / 2 + 5 * radius / 6;
+    const int space = EINK_CANVAS_HEIGHT - ALERT_FRAME_THICKNESS - jaw_bottom;
+    draw_setup_text("BITTE AUFLADEN", jaw_bottom + (space - SETUP_FONT_HEIGHT) / 2, EINK_ACCENT);
 }
 
 void app_screen_draw(const app_sample_t *sample, bool battery_low)
@@ -474,8 +487,6 @@ void app_screen_draw(const app_sample_t *sample, bool battery_low)
  * WiFi string needs and caps the encoder's buffers. */
 #define QR_MAX_VERSION 6
 #define SETUP_TEXT_AREA_H 34
-#define SETUP_FONT_SCALE 2
-#define SETUP_FONT_ADVANCE (5 * SETUP_FONT_SCALE)
 
 typedef struct {
     char ch;
@@ -496,8 +507,12 @@ static const setup_glyph_t SETUP_GLYPHS[] = {
     {'8', {6, 9, 9, 6, 9, 9, 6}},
     {'9', {6, 9, 9, 7, 1, 1, 6}},
     {'A', {6, 9, 9, 15, 9, 9, 9}},
+    {'B', {14, 9, 9, 14, 9, 9, 14}},
     {'C', {7, 8, 8, 8, 8, 8, 7}},
+    {'D', {14, 9, 9, 9, 9, 9, 14}},
     {'E', {15, 8, 8, 14, 8, 8, 15}},
+    {'F', {15, 8, 8, 14, 8, 8, 8}},
+    {'I', {7, 2, 2, 2, 2, 2, 7}},
     {'K', {9, 10, 12, 8, 12, 10, 9}},
     {'L', {8, 8, 8, 8, 8, 8, 15}},
     {'N', {9, 13, 13, 11, 11, 9, 9}},
@@ -506,6 +521,7 @@ static const setup_glyph_t SETUP_GLYPHS[] = {
     {'R', {14, 9, 9, 14, 12, 10, 9}},
     {'S', {7, 8, 8, 6, 1, 1, 14}},
     {'T', {15, 2, 2, 2, 2, 2, 2}},
+    {'U', {9, 9, 9, 9, 9, 9, 6}},
 };
 
 static void draw_setup_text(const char *text, int y, eink_color_t color)

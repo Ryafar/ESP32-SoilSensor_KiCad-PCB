@@ -17,8 +17,16 @@ if(NOT main_source_text MATCHES "#define[ \t]+RUN_BRINGUP[ \t]+([01])")
 endif()
 if(CMAKE_MATCH_1)
     set(FIRMWARE_HALF "bringup")
+    # The undervoltage bring-up test draws the real low-battery screen, so it
+    # borrows app_screen.c instead of keeping a second copy of the skull. The
+    # test supplies the one thing that file needs from the app, app_settings().
+    # No include directory is added for it: the ULP build is configured through
+    # a batch file whose command line is already near cmd.exe's length limit, and
+    # one more directory in it makes that step fail.
+    set(HALF_EXTRA_SRCS "app/app_screen.c")
 else()
     set(FIRMWARE_HALF "app")
+    set(HALF_EXTRA_SRCS "")
 endif()
 message(STATUS "Firmware half: main/${FIRMWARE_HALF}/ (RUN_BRINGUP=${CMAKE_MATCH_1})")
 
@@ -48,4 +56,8 @@ idf_component_register(SRC_DIRS "." "${FIRMWARE_HALF}" "wakeup"
                                 esp_wifi esp_netif esp_event nvs_flash espressif__mqtt
                                 esp_http_server esp_app_format bootloader_support espressif__qrcode ulp)
 
+# SRCS cannot be combined with SRC_DIRS above, so the borrowed file is added here.
+if(HALF_EXTRA_SRCS)
+    target_sources(${COMPONENT_LIB} PRIVATE ${HALF_EXTRA_SRCS})
+endif()
 ulp_embed_binary(ulp_sleep "ulp/sleep_wakeup.c" "wakeup/charger_wakeup.c")
