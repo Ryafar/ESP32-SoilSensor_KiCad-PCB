@@ -21,6 +21,18 @@ int main(void)
     app_power_time_sleep(&state, 100000000, 3000000);
     CHECK(app_power_time_wake(&state, false, 110000000, 1000000));
     CHECK(state.asleep_us == 61000000);
+
+    app_power_time_reset(&state, 2000000);
+    CHECK(app_power_time_awake_us(&state, 2000000) == 0);
+    CHECK(state.asleep_us == 0);
+    CHECK(app_power_time_awake_us(&state, 5000000) == 3000000);
+    app_power_time_reset(&state, 6000000);
+    CHECK(app_power_time_awake_us(&state, 7000000) == 1000000);
+    app_power_time_sleep(&state, 120000000, 8000000);
+    CHECK(app_power_time_wake(&state, true, 131000000, 1000000));
+    CHECK(state.awake_us == 2000000);
+    CHECK(state.asleep_us == 10000000);
+    CHECK(app_power_time_awake_us(&state, 2000000) == 4000000);
 #undef CHECK
     return 0;
 }

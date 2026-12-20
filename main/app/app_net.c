@@ -334,7 +334,7 @@ static esp_err_t publish_discovery_entity(const char *object_id, const char *com
         "\"identifiers\":[\"%s\"],"
         "\"name\":\"%s\","
         "\"model\":\"SoilSensor rev0.1.0\","
-        "\"manufacturer\":\"Ryafar\""
+        "\"manufacturer\":\"Ryafar & Michael\""
         "}"
         "}",
         name, s_device_id, object_id, s_topic_state, s_topic_state, expire_after_s(),
@@ -367,7 +367,7 @@ static esp_err_t publish_status_discovery(void)
         "\"identifiers\":[\"%s\"],"
         "\"name\":\"%s\","
         "\"model\":\"SoilSensor rev0.1.0\","
-        "\"manufacturer\":\"Ryafar\""
+        "\"manufacturer\":\"Ryafar & Michael\""
         "}"
         "}",
         s_device_id, s_topic_status, s_device_id, app_settings()->device_name);
@@ -762,8 +762,13 @@ esp_err_t app_net_publish_status(app_device_status_t status)
     return ESP_OK;
 }
 
-esp_err_t app_net_publish(const app_sample_t *samples, size_t count, uint32_t deep_sleep_wakes,
-                          uint64_t awake_s, uint64_t deep_sleep_s)
+void app_net_reset_wifi_sends(void)
+{
+    s_wifi_sends = 0;
+}
+
+esp_err_t app_net_publish(const app_sample_t *samples, size_t count, uint32_t measurement_cycles,
+                          uint32_t deep_sleep_wakes, uint64_t awake_s, uint64_t deep_sleep_s)
 {
     ESP_RETURN_ON_FALSE(samples != NULL && count > 0, ESP_ERR_INVALID_ARG, TAG,
                         "nothing to publish");
@@ -796,7 +801,7 @@ esp_err_t app_net_publish(const app_sample_t *samples, size_t count, uint32_t de
         ",\"awake_s\":%" PRIu64 ",\"deep_sleep_s\":%" PRIu64
         ",\"soil_mv\":%d,\"soil_pct\":%d,\"vbat_mv\":%d,"
         "\"battery_pct\":%s,\"charging\":%s,\"usb\":%s",
-        newest->sequence, newest->sequence, wifi_sends, deep_sleep_wakes, awake_s, deep_sleep_s,
+        newest->sequence, measurement_cycles, wifi_sends, deep_sleep_wakes, awake_s, deep_sleep_s,
         newest->soil_mv, newest->soil_percent, newest->battery_mv, battery_pct,
         newest->charging ? "true" : "false",
         newest->usb_present ? "true" : "false");

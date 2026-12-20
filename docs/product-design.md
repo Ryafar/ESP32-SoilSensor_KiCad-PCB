@@ -51,14 +51,19 @@ The measurement counter, buffered samples, last drawn screen, discovery state,
 and battery-runtime history survive deep sleep in RTC memory.
 
 Beside the battery icon, the optional runtime estimate shows hours below one
-day (for example `20h`) or whole days (`2d`). It extrapolates the voltage drop
-from the highest reading since charging to the 3.3 V ship-mode threshold. The
-peak and its time survive deep sleep; a higher reading or USB charging starts a
-new history. Until there is at least one hour and a measurable drop, while USB
-is present, or when the value cannot fit, the screen shows `--`. A reset or
-power loss also clears the history. This is a rough voltage-based projection,
-not hour-accurate knowledge: LiPo voltage, temperature, measurement noise and
-changes in load can make it inaccurate. The configured battery percentage
+day (for example `20h`) or whole days (`2d`). It extrapolates from the first
+reading at least ten minutes after USB disconnection to the lowest reading
+since then and the 3.3 V ship-mode threshold. The readings survive deep sleep;
+USB charging starts a new history. Once a drop is measured, the estimate is
+updated even if voltage rises, using the lowest reading and elapsed time.
+Before a measurable drop, while USB is present, or when the value cannot fit,
+the screen shows `--`. A reset or
+power loss also clears the history. Saving settings restarts the device, so
+changing the measurement or publish interval starts a fresh estimate; the
+restart after a cancelled or timed-out setup also clears it. This is a rough
+voltage-based projection, not hour-accurate knowledge: LiPo voltage, temperature, measurement noise and
+changes in load can make it inaccurate; a single low outlier remains in use
+until the next charge. The configured battery percentage
 remains in MQTT and is still used for the icon.
 
 Not implemented yet, and each one changes what the numbers mean:
@@ -349,12 +354,17 @@ The top-level `measurement_cycles`, `wifi_sends`, and `deep_sleep_wakes` fields
 feed diagnostic entities. They count measurement cycles, acknowledged
 state-bundle publishes, and all deep-sleep wake-ups respectively. Wake-ups
 without a measurement are reported on the next publish. These counters survive
-deep sleep and restart from zero after a cold boot.
+deep sleep and reset after a cold boot or whenever a measurement detects USB
+power. Sending the current bundle after a reset increments `wifi_sends`.
+The separate sample sequence is not reset when USB power is detected.
 
 The diagnostic fields `awake_s` and `deep_sleep_s` count cumulative time in
 seconds using the ESP timer and the RTC clock. They survive deep sleep and reset
-on a cold boot. Sleep time includes early wake-up overhead before the ESP timer
-starts; awake time in a state message ends at the publish attempt.
+on a cold boot or whenever a measurement detects USB power, like the battery
+runtime estimate. Charging does not need to be complete. Between measurements
+the counters continue running, including while USB is connected. Sleep time
+includes early wake-up overhead before the ESP timer starts; awake time in a
+state message ends at the publish attempt.
 Wake-ups without a publish are included in the next state message.
 
 The alternative — publishing every 5 minutes and skipping the bundle — trades

@@ -204,6 +204,7 @@ static adc_oneshot_unit_handle_t s_adc;
  * counter that restarted at 1 every cycle would make a gap in the data
  * indistinguishable from a reboot. */
 static RTC_DATA_ATTR uint32_t s_measurements;
+static RTC_DATA_ATTR uint32_t s_measurement_cycles;
 static RTC_DATA_ATTR uint32_t s_deep_sleep_wakes;
 static RTC_DATA_ATTR app_power_time_t s_power_time;
 static RTC_DATA_ATTR app_battery_runtime_t s_battery_runtime;
@@ -547,6 +548,7 @@ static cycle_decision_t decide(const battery_reading_t *battery, bool battery_va
 
 static void measure_once(void)
 {
+    s_measurement_cycles++;
     app_sample_t sample = {
         .sequence = ++s_measurements,
         /* The RTC clock, which keeps running through deep sleep. Without SNTP
@@ -611,6 +613,13 @@ static void measure_once(void)
     battery.usb_present = false;
     sample.usb_present = false;
 #endif
+
+    if (sample.usb_present) {
+        app_power_time_reset(&s_power_time, esp_timer_get_time());
+        s_measurement_cycles = 0;
+        s_deep_sleep_wakes = 0;
+        app_net_reset_wifi_sends();
+    }
 
     const int runtime_hours = app_battery_runtime_update(
         &s_battery_runtime, sample.battery_mv, sample.usb_present, sample.taken_at_s,
@@ -731,10 +740,12 @@ static void measure_once(void)
                 bundle[count++] = *sample_at;
             }
 
-            const uint64_t awake_s = (s_power_time.awake_us + esp_timer_get_time()) / 1000000;
+            const uint64_t awake_s = app_power_time_awake_us(&s_power_time,
+                                                             esp_timer_get_time()) / 1000000;
             const uint64_t deep_sleep_s = s_power_time.asleep_us / 1000000;
             const esp_err_t err = status_err == ESP_ERR_INVALID_STATE
                                       ? status_err : app_net_publish(bundle, count,
+                                                                     s_measurement_cycles,
                                                                      s_deep_sleep_wakes,
                                                                      awake_s, deep_sleep_s);
             if (err == ESP_OK) {
