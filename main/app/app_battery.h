@@ -5,9 +5,14 @@
 
 typedef struct {
     bool initialized;
+    bool charging;
+    bool settling_after_charge;
     int peak_mv;
     uint32_t peak_at_s;
+    uint32_t charge_ended_at_s;
 } app_battery_runtime_t;
+
+#define APP_BATTERY_SETTLE_AFTER_CHARGE_S 600U
 
 /* Voltage-based estimate, not a fuel gauge. -1 means no valid reading. */
 static inline int app_battery_percent(int millivolts, int32_t empty_mv, int32_t full_mv)
@@ -25,14 +30,55 @@ static inline int app_battery_percent(int millivolts, int32_t empty_mv, int32_t 
 }
 
 /* Extrapolate the observed voltage drop to the actual shutdown threshold.
- * A fresh charge starts a new history; -1 means there is not enough history. */
+ * A fresh charge starts a new history after the settling period; -1 means
+ * there is not enough history. */
 static inline int app_battery_runtime_update(app_battery_runtime_t *state, int millivolts,
                                              bool usb_present, uint32_t now_s, int shutdown_mv)
 {
-    if (millivolts < 0 || shutdown_mv < 0) {
+    if (shutdown_mv < 0) {
         return -1;
     }
-    if (!state->initialized || usb_present || now_s < state->peak_at_s ||
+
+    if (usb_present) {
+        state->charging = true;
+        state->settling_after_charge = false;
+        if (millivolts < 0) {
+            return -1;
+        }
+        state->initialized = true;
+        state->peak_mv = millivolts;
+        state->peak_at_s = now_s;
+        return -1;
+    }
+
+    if (state->charging) {
+        state->charging = false;
+        state->settling_after_charge = true;
+        state->initialized = false;
+        state->charge_ended_at_s = now_s;
+        return -1;
+    }
+
+    if (state->settling_after_charge) {
+        if (now_s < state->charge_ended_at_s) {
+            state->charge_ended_at_s = now_s;
+            return -1;
+        }
+        if (now_s - state->charge_ended_at_s < APP_BATTERY_SETTLE_AFTER_CHARGE_S ||
+            millivolts < 0) {
+            return -1;
+        }
+        state->settling_after_charge = false;
+        state->initialized = true;
+        state->peak_mv = millivolts;
+        state->peak_at_s = now_s;
+        return -1;
+    }
+
+    if (millivolts < 0) {
+        return -1;
+    }
+    if (!state->initialized || now_s < state->peak_at_s ||
         millivolts > state->peak_mv) {
         state->initialized = true;
         state->peak_mv = millivolts;
@@ -43,7 +89,7 @@ static inline int app_battery_runtime_update(app_battery_runtime_t *state, int m
         return 0;
     }
     const uint32_t elapsed_s = now_s - state->peak_at_s;
-    if (elapsed_s < 3600 || millivolts >= state->peak_mv) {
+    if (millivolts >= state->peak_mv) {
         return -1;
     }
     const uint64_t remaining_mv = (uint64_t)(millivolts - shutdown_mv);
