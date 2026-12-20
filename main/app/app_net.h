@@ -13,6 +13,7 @@
 #pragma once
 
 #include <stddef.h>
+#include <stdint.h>
 
 #include "esp_err.h"
 
@@ -41,14 +42,17 @@ esp_err_t app_net_publish_status(app_device_status_t status);
 
 /* Publishes one bundle: `samples` oldest first, `count` of them, the newest
  * becoming the entity state and the whole set riding along as a JSON attribute
- * (product design §6.2). Also sends the Home Assistant discovery configuration
+ * (product design §6.2). `deep_sleep_wakes` is the current wake counter,
+ * including wakes without a measurement. Awake and deep-sleep times are
+ * cumulative seconds. Also sends the Home Assistant discovery configuration
  * on the first successful connection after a cold boot.
  *
  * Waits for the broker to acknowledge the message before returning, and only
  * returns ESP_OK if it did. That is what makes it safe for the caller to clear
  * the buffer on success and keep it otherwise: QoS 1 only queues the publish,
  * and a device that sleeps immediately afterwards takes the message with it. */
-esp_err_t app_net_publish(const app_sample_t *samples, size_t count);
+esp_err_t app_net_publish(const app_sample_t *samples, size_t count, uint32_t deep_sleep_wakes,
+                          uint64_t awake_s, uint64_t deep_sleep_s);
 
 /* Disconnects MQTT and stops the radio, including after a partial start.
  * The networking infrastructure is retained for the next publish cycle. */

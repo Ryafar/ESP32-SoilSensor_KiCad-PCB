@@ -303,6 +303,8 @@ configured by hand:
 * charging state
 * last known device status, as a diagnostic
 * signal strength, as a diagnostic
+* measurement cycles, successful WiFi sends, and deep-sleep wake-ups, as diagnostics
+* cumulative awake and deep-sleep time in seconds, as diagnostics
 * soil temperature, air temperature, air humidity, if switched on (§6.3)
 
 The diagnostic entity uses the retained topic `soilsensor/<device-id>/status`,
@@ -342,6 +344,18 @@ The state and each bundled sample contain `battery_pct` (or `null` if the
 battery reading failed), alongside `vbat_mv`. It is a clamped, linear voltage
 estimate using the current setup endpoints, not a fuel gauge; buffered
 voltages are mapped using the settings in effect when they are published.
+
+The top-level `measurement_cycles`, `wifi_sends`, and `deep_sleep_wakes` fields
+feed diagnostic entities. They count measurement cycles, acknowledged
+state-bundle publishes, and all deep-sleep wake-ups respectively. Wake-ups
+without a measurement are reported on the next publish. These counters survive
+deep sleep and restart from zero after a cold boot.
+
+The diagnostic fields `awake_s` and `deep_sleep_s` count cumulative time in
+seconds using the ESP timer and the RTC clock. They survive deep sleep and reset
+on a cold boot. Sleep time includes early wake-up overhead before the ESP timer
+starts; awake time in a state message ends at the publish attempt.
+Wake-ups without a publish are included in the next state message.
 
 The alternative — publishing every 5 minutes and skipping the bundle — trades
 that away for six times as many WiFi cycles. That was the right first

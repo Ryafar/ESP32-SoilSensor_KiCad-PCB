@@ -33,8 +33,10 @@
 #include "esp_attr.h"
 #include "esp_check.h"
 #include "esp_log.h"
+#include "esp_rtc_time.h"
 #include "esp_sleep.h"
 #include "esp_system.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
@@ -43,6 +45,7 @@
 #include "app_battery.h"
 #include "app_display.h"
 #include "app_net.h"
+#include "app_power_time.h"
 #include "aht20.h"
 #include "app_sample.h"
 #include "app_settings.h"
@@ -201,6 +204,8 @@ static adc_oneshot_unit_handle_t s_adc;
  * counter that restarted at 1 every cycle would make a gap in the data
  * indistinguishable from a reboot. */
 static RTC_DATA_ATTR uint32_t s_measurements;
+static RTC_DATA_ATTR uint32_t s_deep_sleep_wakes;
+static RTC_DATA_ATTR app_power_time_t s_power_time;
 static RTC_DATA_ATTR app_battery_runtime_t s_battery_runtime;
 
 /* When the next scheduled measurement is due, on the RTC clock (seconds since
@@ -726,8 +731,12 @@ static void measure_once(void)
                 bundle[count++] = *sample_at;
             }
 
+            const uint64_t awake_s = (s_power_time.awake_us + esp_timer_get_time()) / 1000000;
+            const uint64_t deep_sleep_s = s_power_time.asleep_us / 1000000;
             const esp_err_t err = status_err == ESP_ERR_INVALID_STATE
-                                      ? status_err : app_net_publish(bundle, count);
+                                      ? status_err : app_net_publish(bundle, count,
+                                                                     s_deep_sleep_wakes,
+                                                                     awake_s, deep_sleep_s);
             if (err == ESP_OK) {
                 /* Failed publishes leave the samples for the next cycle. */
                 app_buffer_clear();
@@ -866,6 +875,7 @@ static void enter_deep_sleep(bool keep_schedule)
                   "x, K3 seen %" PRIu32 "x",
              sleep_s, button_wake ? ", K3 wakes earlier" : "", s_wake_reason, s_int_wakes,
              s_k3_presses);
+    app_power_time_sleep(&s_power_time, esp_rtc_get_time_us(), esp_timer_get_time());
     esp_deep_sleep_start();
 }
 
@@ -1113,6 +1123,15 @@ static void log_boot_reason(esp_reset_reason_t reset, uint32_t causes)
 void app_run(void)
 {
     const esp_reset_reason_t reset_reason = esp_reset_reason();
+    if (reset_reason == ESP_RST_DEEPSLEEP) {
+        s_deep_sleep_wakes++;
+    }
+    const uint64_t awake_us = esp_timer_get_time();
+    const uint64_t rtc_us = esp_rtc_get_time_us();
+    if (!app_power_time_wake(&s_power_time, reset_reason == ESP_RST_DEEPSLEEP,
+                             rtc_us, awake_us)) {
+        ESP_LOGW(TAG, "last deep-sleep duration unavailable: missing or invalid RTC timing");
+    }
     const uint32_t wake_causes = esp_sleep_get_wakeup_causes();
     /* Stop an LP wake program before the debug delay or any GPIO users. */
     const esp_err_t wake_release_err = charger_wakeup_release();

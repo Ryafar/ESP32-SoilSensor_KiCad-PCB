@@ -103,6 +103,7 @@ static bool s_mqtt_connected;
  * the payload may have changed) and the restart that ends setup mode (a new
  * name, a sensor switched off - product design §8.5). */
 static RTC_DATA_ATTR bool s_discovery_sent;
+static RTC_DATA_ATTR uint32_t s_wifi_sends;
 static int s_wifi_attempts;
 static bool s_netif_initialized;
 static bool s_event_loop_created;
@@ -506,6 +507,45 @@ static esp_err_t publish_discovery(void)
         "\"entity_category\":\"diagnostic\","
         "\"value_template\":\"{{ value_json.rssi }}\","), TAG, "rssi discovery");
 
+    ESP_RETURN_ON_ERROR(publish_discovery_entity(
+        "measurement_cycles", "sensor", "Measurement cycles",
+        "\"state_class\":\"total_increasing\","
+        "\"entity_category\":\"diagnostic\","
+        "\"value_template\":\"{{ value_json.measurement_cycles }}\","), TAG,
+        "measurement cycles discovery");
+
+    ESP_RETURN_ON_ERROR(publish_discovery_entity(
+        "wifi_sends", "sensor", "WiFi sends",
+        "\"state_class\":\"total_increasing\","
+        "\"entity_category\":\"diagnostic\","
+        "\"value_template\":\"{{ value_json.wifi_sends }}\","), TAG,
+        "WiFi sends discovery");
+
+    ESP_RETURN_ON_ERROR(publish_discovery_entity(
+        "deep_sleep_wakes", "sensor", "Deep sleep wake-ups",
+        "\"state_class\":\"total_increasing\","
+        "\"entity_category\":\"diagnostic\","
+        "\"value_template\":\"{{ value_json.deep_sleep_wakes }}\","), TAG,
+        "deep sleep wake-ups discovery");
+
+    ESP_RETURN_ON_ERROR(publish_discovery_entity(
+        "awake_time", "sensor", "Awake time",
+        "\"device_class\":\"duration\","
+        "\"unit_of_measurement\":\"s\","
+        "\"state_class\":\"total_increasing\","
+        "\"entity_category\":\"diagnostic\","
+        "\"value_template\":\"{{ value_json.awake_s }}\","), TAG,
+        "awake time discovery");
+
+    ESP_RETURN_ON_ERROR(publish_discovery_entity(
+        "deep_sleep_time", "sensor", "Deep sleep time",
+        "\"device_class\":\"duration\","
+        "\"unit_of_measurement\":\"s\","
+        "\"state_class\":\"total_increasing\","
+        "\"entity_category\":\"diagnostic\","
+        "\"value_template\":\"{{ value_json.deep_sleep_s }}\","), TAG,
+        "deep sleep time discovery");
+
     ESP_LOGI(TAG, "published Home Assistant discovery for %s", s_device_id);
     return ESP_OK;
 }
@@ -722,7 +762,8 @@ esp_err_t app_net_publish_status(app_device_status_t status)
     return ESP_OK;
 }
 
-esp_err_t app_net_publish(const app_sample_t *samples, size_t count)
+esp_err_t app_net_publish(const app_sample_t *samples, size_t count, uint32_t deep_sleep_wakes,
+                          uint64_t awake_s, uint64_t deep_sleep_s)
 {
     ESP_RETURN_ON_FALSE(samples != NULL && count > 0, ESP_ERR_INVALID_ARG, TAG,
                         "nothing to publish");
@@ -744,15 +785,21 @@ esp_err_t app_net_publish(const app_sample_t *samples, size_t count)
      * graphs, and it is the only part of this payload with a value_template
      * pointing at it. The bundle is an attribute. */
     const app_sample_t *newest = &samples[count - 1];
+    const uint32_t wifi_sends = s_wifi_sends + 1U;
 
     char *const payload = s_payload;
     char battery_pct[12];
     format_battery_percent(battery_pct, newest->battery_mv);
     int at = snprintf(payload, STATE_PAYLOAD_LEN,
-        "{\"seq\":%" PRIu32 ",\"soil_mv\":%d,\"soil_pct\":%d,\"vbat_mv\":%d,"
+        "{\"seq\":%" PRIu32 ",\"measurement_cycles\":%" PRIu32
+        ",\"wifi_sends\":%" PRIu32 ",\"deep_sleep_wakes\":%" PRIu32
+        ",\"awake_s\":%" PRIu64 ",\"deep_sleep_s\":%" PRIu64
+        ",\"soil_mv\":%d,\"soil_pct\":%d,\"vbat_mv\":%d,"
         "\"battery_pct\":%s,\"charging\":%s,\"usb\":%s",
-        newest->sequence, newest->soil_mv, newest->soil_percent, newest->battery_mv,
-        battery_pct, newest->charging ? "true" : "false", newest->usb_present ? "true" : "false");
+        newest->sequence, newest->sequence, wifi_sends, deep_sleep_wakes, awake_s, deep_sleep_s,
+        newest->soil_mv, newest->soil_percent, newest->battery_mv, battery_pct,
+        newest->charging ? "true" : "false",
+        newest->usb_present ? "true" : "false");
     ESP_RETURN_ON_FALSE(at > 0 && at < STATE_PAYLOAD_LEN, ESP_ERR_NO_MEM, TAG,
                         "state payload does not fit");
 
@@ -803,7 +850,9 @@ esp_err_t app_net_publish(const app_sample_t *samples, size_t count)
 
     /* The state PUBACK follows the queued discovery publishes on the connection. */
     s_discovery_sent = true;
-    ESP_LOGI(TAG, "published %u samples (%d bytes): %s", (unsigned)included, at, payload);
+    s_wifi_sends = wifi_sends;
+    ESP_LOGI(TAG, "published %u samples (%d bytes), WiFi send #%" PRIu32,
+             (unsigned)included, at, s_wifi_sends);
     return ESP_OK;
 }
 
