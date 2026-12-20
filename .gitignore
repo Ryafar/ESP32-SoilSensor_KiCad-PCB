@@ -32,7 +32,10 @@ __pycache__/
 *.pyc
 venv/
 .venv/
-CLAUDE.md
+
+# Claude Code: CLAUDE.md is the project's and tracked; the local file holds
+# one person's machine paths and preferences.
+CLAUDE.local.md
 
 # Local secrets: WiFi and MQTT credentials. Template: main/secrets.h.example
 main/secrets.h
