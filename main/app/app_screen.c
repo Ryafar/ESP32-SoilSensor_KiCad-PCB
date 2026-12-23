@@ -1,5 +1,8 @@
 #include "app_screen.h"
 
+#include <ctype.h>
+#include <inttypes.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "app_battery.h"
@@ -7,6 +10,7 @@
 #include "config.h"
 #include "eink_canvas.h"
 #include "eink_panel.h"
+#include "esp_app_desc.h"
 #include "qrcode.h"
 
 /* Screen layout, in pixels on the selected glass. Collected here rather than
@@ -496,6 +500,13 @@ typedef struct {
 static const setup_glyph_t SETUP_GLYPHS[] = {
     {' ', {0, 0, 0, 0, 0, 0, 0}},
     {'.', {0, 0, 0, 0, 0, 6, 6}},
+    {':', {0, 6, 6, 0, 6, 6, 0}},
+    {'-', {0, 0, 0, 15, 0, 0, 0}},
+    {'_', {0, 0, 0, 0, 0, 0, 15}},
+    {'/', {1, 1, 2, 2, 4, 4, 8}},
+    {'%', {12, 13, 2, 4, 8, 11, 3}},
+    {'+', {0, 4, 4, 15, 4, 4, 0}},
+    {'?', {6, 9, 1, 2, 4, 0, 4}},
     {'0', {6, 9, 9, 9, 9, 9, 6}},
     {'1', {2, 6, 2, 2, 2, 2, 7}},
     {'2', {6, 9, 1, 2, 4, 8, 15}},
@@ -512,44 +523,70 @@ static const setup_glyph_t SETUP_GLYPHS[] = {
     {'D', {14, 9, 9, 9, 9, 9, 14}},
     {'E', {15, 8, 8, 14, 8, 8, 15}},
     {'F', {15, 8, 8, 14, 8, 8, 8}},
+    {'G', {7, 8, 8, 11, 9, 9, 7}},
+    {'H', {9, 9, 9, 15, 9, 9, 9}},
     {'I', {7, 2, 2, 2, 2, 2, 7}},
+    {'J', {1, 1, 1, 1, 1, 9, 6}},
     {'K', {9, 10, 12, 8, 12, 10, 9}},
     {'L', {8, 8, 8, 8, 8, 8, 15}},
+    {'M', {9, 15, 15, 9, 9, 9, 9}},
     {'N', {9, 13, 13, 11, 11, 9, 9}},
     {'O', {6, 9, 9, 9, 9, 9, 6}},
     {'P', {14, 9, 9, 14, 8, 8, 8}},
+    {'Q', {6, 9, 9, 9, 11, 10, 5}},
     {'R', {14, 9, 9, 14, 12, 10, 9}},
     {'S', {7, 8, 8, 6, 1, 1, 14}},
     {'T', {15, 2, 2, 2, 2, 2, 2}},
     {'U', {9, 9, 9, 9, 9, 9, 6}},
+    {'V', {9, 9, 9, 9, 9, 6, 6}},
+    {'W', {9, 9, 9, 9, 15, 15, 9}},
+    {'X', {9, 9, 6, 6, 6, 9, 9}},
+    {'Y', {9, 9, 9, 6, 4, 4, 4}},
+    {'Z', {15, 1, 2, 4, 4, 8, 15}},
 };
 
+/* Upper case only, 4x7: lower case is drawn as upper case, and anything else
+ * the table lacks as '?', so an SSID with an odd character still shows where
+ * it is instead of silently losing it. */
+static const setup_glyph_t *find_glyph(char c)
+{
+    const char upper = (char)toupper((unsigned char)c);
+    const setup_glyph_t *fallback = NULL;
+    for (size_t i = 0; i < sizeof(SETUP_GLYPHS) / sizeof(SETUP_GLYPHS[0]); i++) {
+        if (SETUP_GLYPHS[i].ch == upper) {
+            return &SETUP_GLYPHS[i];
+        }
+        if (SETUP_GLYPHS[i].ch == '?') {
+            fallback = &SETUP_GLYPHS[i];
+        }
+    }
+    return fallback;
+}
+
+/* Left-aligned at x; characters past the right edge are not drawn. */
+static void draw_text_at(int x, int y, const char *text, eink_color_t color)
+{
+    for (; *text != '\0' && x + SETUP_FONT_ADVANCE <= EINK_CANVAS_WIDTH + SETUP_FONT_SCALE;
+         text++, x += SETUP_FONT_ADVANCE) {
+        const setup_glyph_t *glyph = find_glyph(*text);
+        for (int row = 0; row < 7; row++) {
+            for (int col = 0; col < 4; col++) {
+                if (!(glyph->rows[row] & (1U << (3 - col)))) {
+                    continue;
+                }
+                eink_canvas_fill_rect(x + col * SETUP_FONT_SCALE, y + row * SETUP_FONT_SCALE,
+                                      SETUP_FONT_SCALE, SETUP_FONT_SCALE, color);
+            }
+        }
+    }
+}
+
+/* Centred; a text wider than the panel starts at the left edge instead. */
 static void draw_setup_text(const char *text, int y, eink_color_t color)
 {
     const int width = (int)strlen(text) * SETUP_FONT_ADVANCE - SETUP_FONT_SCALE;
-    int x = (EINK_CANVAS_WIDTH - width) / 2;
-    for (; *text != '\0'; text++, x += SETUP_FONT_ADVANCE) {
-        for (size_t i = 0; i < sizeof(SETUP_GLYPHS) / sizeof(SETUP_GLYPHS[0]); i++) {
-            if (SETUP_GLYPHS[i].ch != *text) {
-                continue;
-            }
-            for (int row = 0; row < 7; row++) {
-                for (int col = 0; col < 4; col++) {
-                    if (!(SETUP_GLYPHS[i].rows[row] & (1U << (3 - col)))) {
-                        continue;
-                    }
-                    for (int dy = 0; dy < SETUP_FONT_SCALE; dy++) {
-                        for (int dx = 0; dx < SETUP_FONT_SCALE; dx++) {
-                            const int px = x + col * SETUP_FONT_SCALE + dx;
-                            const int py = y + row * SETUP_FONT_SCALE + dy;
-                            eink_canvas_pixel(px, py, color);
-                        }
-                    }
-                }
-            }
-            break;
-        }
-    }
+    const int x = width < EINK_CANVAS_WIDTH ? (EINK_CANVAS_WIDTH - width) / 2 : 0;
+    draw_text_at(x, y, text, color);
 }
 
 static void draw_qr(esp_qrcode_handle_t qr, void *user_data)
@@ -604,4 +641,71 @@ esp_err_t app_screen_draw_setup(const char *qr_text, const char *ip)
     draw_setup_text(ip, EINK_CANVAS_HEIGHT - 32, EINK_ACCENT);
     draw_setup_text("PRESS K2 TO CANCEL", EINK_CANVAS_HEIGHT - 16, EINK_GRAY);
     return ESP_OK;
+}
+
+/* The settings overview (product design §8.1): one line per setting, the most
+ * useful first, because the 2.9" panel has room for fewer lines than the
+ * 1.54" one and simply ends earlier. 15 px a line leaves one pixel between
+ * the 14 px glyphs - tight, but it is what fits the list on 200 px. Passwords
+ * never appear; the network lines are names only. */
+#define SETTINGS_LINE_PITCH 15
+#define SETTINGS_TOP 3
+#define SETTINGS_LEFT 4
+#define SETTINGS_MAX_LINES 14
+#define SETTINGS_LINE_LEN 32
+
+static const char *on_off(bool on)
+{
+    return on ? "ON" : "OFF";
+}
+
+/* "mqtt://host:1883" -> "host:1883": the scheme is the same on every device
+ * and costs seven of nineteen characters. */
+static const char *strip_scheme(const char *uri)
+{
+    const char *sep = strstr(uri, "://");
+    return sep != NULL ? sep + 3 : uri;
+}
+
+void app_screen_draw_settings(void)
+{
+    const app_settings_t *s = app_settings();
+    char lines[SETTINGS_MAX_LINES][SETTINGS_LINE_LEN];
+    int n = 0;
+
+    snprintf(lines[n++], SETTINGS_LINE_LEN, "NAME %.20s", s->device_name[0] ? s->device_name : "-");
+    if (s->offline) {
+        snprintf(lines[n++], SETTINGS_LINE_LEN, "WIFI OFF");
+    } else {
+        snprintf(lines[n++], SETTINGS_LINE_LEN, "WIFI %.20s", s->wifi_ssid[0] ? s->wifi_ssid : "-");
+        snprintf(lines[n++], SETTINGS_LINE_LEN, "MQTT %s",
+                 s->mqtt_uri[0] ? strip_scheme(s->mqtt_uri) : "-");
+    }
+    snprintf(lines[n++], SETTINGS_LINE_LEN, "MEASURE %" PRIu32 " S", s->interval_s);
+    if (!s->offline) {
+        snprintf(lines[n++], SETTINGS_LINE_LEN, "PUBLISH EVERY %" PRIu32, s->publish_every);
+    }
+    snprintf(lines[n++], SETTINGS_LINE_LEN, "DEEP SLEEP %s", on_off(s->deep_sleep));
+    snprintf(lines[n++], SETTINGS_LINE_LEN, "DRY %" PRId32 " WET %" PRId32, s->soil_dry_mv,
+             s->soil_wet_mv);
+    snprintf(lines[n++], SETTINGS_LINE_LEN, "BATTERY %" PRIu32 " MAH%s", s->battery_mah,
+             s->battery_confirmed ? "" : "?");
+    snprintf(lines[n++], SETTINGS_LINE_LEN, "BAT MV %" PRId32 "-%" PRId32, s->battery_empty_mv,
+             s->battery_full_mv);
+    snprintf(lines[n++], SETTINGS_LINE_LEN, "AIR %s SOIL T %s", on_off(s->air),
+             on_off(s->soil_temperature));
+    snprintf(lines[n++], SETTINGS_LINE_LEN, "LED %s %" PRIu32,
+             s->led_mode == APP_LED_OFF ? "OFF" : s->led_mode == APP_LED_WARNINGS ? "WARN" : "ALL",
+             s->led_brightness);
+    snprintf(lines[n++], SETTINGS_LINE_LEN, "FW %.24s", esp_app_get_description()->version);
+
+    eink_canvas_clear(EINK_WHITE);
+    /* Everything above the footer line; what does not fit is left out. */
+    const int footer_y = EINK_CANVAS_HEIGHT - SETUP_FONT_HEIGHT - 1;
+    int y = SETTINGS_TOP;
+    for (int i = 0; i < n && y + SETUP_FONT_HEIGHT <= footer_y - 1; i++) {
+        draw_text_at(SETTINGS_LEFT, y, lines[i], EINK_BLACK);
+        y += SETTINGS_LINE_PITCH;
+    }
+    draw_setup_text("PRESS K2 TO CLOSE", footer_y, EINK_ACCENT);
 }

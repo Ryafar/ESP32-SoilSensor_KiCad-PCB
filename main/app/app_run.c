@@ -50,6 +50,7 @@
 #include "app_sample.h"
 #include "app_settings.h"
 #include "app_setup.h"
+#include "app_setup_button.h"
 #include "battery.h"
 #include "bq25186.h"
 #include "charger_wakeup.h"
@@ -957,28 +958,63 @@ static void soil_test_task(void *arg)
 static RTC_NOINIT_ATTR uint32_t s_setup_done_magic;
 
 /* The way back into setup on a configured device (product design Â§8.1): K3
- * wakes the board, then K2 held for SETUP_K2_HOLD_MS starts setup. K2 alone
- * cannot do it - GPIO9 cannot wake deep sleep, and held at power-on it is the
- * download-mode strap - so the window only exists after a K3 press, and a
- * timer wake never pays for it.
+ * wakes the board, then K2 held for SETUP_K2_HOLD_MS starts setup. Two short
+ * K2 presses instead show the settings on the screen for SETTINGS_SHOW_MS.
+ * K2 alone cannot do either - GPIO9 cannot wake deep sleep, and held at
+ * power-on it is the download-mode strap - so the window only exists after a
+ * K3 press, and a timer wake never pays for it.
  *
- * The window is the time for the press to *begin*; the hold may run past it.
- * 3 s each: long enough to find the side button after pressing K3, and a hold
- * long enough that brushing K2 while handling the pot does nothing. */
+ * The window is the time for the first press to *begin*; the hold or the
+ * second press may run past it. 3 s each: long enough to find the side button
+ * after pressing K3, and a hold long enough that brushing K2 while handling
+ * the pot does nothing. A press up to SETUP_K2_CLICK_MS is a click; the second
+ * one has to start within SETUP_K2_GAP_MS of the first being released. A
+ * release between a click and the full hold does nothing, as before. */
 #define SETUP_WINDOW_MS  3000
 #define SETUP_K2_HOLD_MS 3000
+#define SETUP_K2_CLICK_MS 700
+#define SETUP_K2_GAP_MS  700
 #define SETUP_K2_POLL_MS 20   // the 10k/100 nF on the board already debounces
 #define SETUP_BLINK_MS   250
+
+/* Counted from the moment the screen is drawn, so a 21-second colour refresh
+ * does not eat into the reading time. */
+#define SETTINGS_SHOW_MS (60 * 1000)
+#define SETTINGS_K2_TASK_STACK 2048
+
+typedef enum {
+    K2_NONE,
+    K2_HOLD,         // held for SETUP_K2_HOLD_MS: setup mode
+    K2_DOUBLE_PRESS, // two clicks: the settings screen
+} k2_gesture_t;
 
 static bool k2_down(void)
 {
     return gpio_get_level(PIN_USER_BUTTON) == 0; // active low
 }
 
-/* Blinking blue: "press K2 now". Steady blue: "keep holding". Setup mode
- * itself is steady blue too, so a held button runs straight into it with no
- * change of colour - the LED only goes dark if the hold was too short. */
-static bool k2_requests_setup(void)
+/* Polls until K2 is `down`, for at most timeout_ms. Returns how long that
+ * took, or -1 if it never happened. `blink` blinks the LED blue meanwhile. */
+static int k2_wait_for(bool down, int timeout_ms, bool blink)
+{
+    for (int t = 0; t < timeout_ms; t += SETUP_K2_POLL_MS) {
+        if (k2_down() == down) {
+            return t;
+        }
+        if (blink) {
+            const bool on = (t / SETUP_BLINK_MS) % 2 == 0;
+            rgb_set(0, 0, on ? 255 : 0);
+        }
+        vTaskDelay(pdMS_TO_TICKS(SETUP_K2_POLL_MS));
+    }
+    return -1;
+}
+
+/* Blinking blue: "press K2 now". Steady blue: "K2 seen". Setup mode itself is
+ * steady blue too, so a held button runs straight into it with no change of
+ * colour - the LED only goes dark if the gesture came to nothing, or once the
+ * settings screen takes over. */
+static k2_gesture_t read_k2_gesture(void)
 {
     const gpio_config_t io = {
         .pin_bit_mask = 1ULL << PIN_USER_BUTTON,
@@ -987,41 +1023,87 @@ static bool k2_requests_setup(void)
     };
     if (gpio_config(&io) != ESP_OK) {
         ESP_LOGW(TAG, "K2 input not configured - no setup window");
-        return false;
+        return K2_NONE;
     }
 
-    ESP_LOGI(TAG, "setup window: hold K2 for %d s within %d s to start setup",
+    ESP_LOGI(TAG, "setup window: hold K2 for %d s to start setup, or press it twice to "
+                  "show the settings, within %d s",
              SETUP_K2_HOLD_MS / 1000, SETUP_WINDOW_MS / 1000);
-    bool pressed = false;
-    for (int t = 0; t < SETUP_WINDOW_MS; t += SETUP_K2_POLL_MS) {
-        if (k2_down()) {
-            pressed = true;
-            break;
-        }
-        const bool on = (t / SETUP_BLINK_MS) % 2 == 0;
-        rgb_set(0, 0, on ? 255 : 0);
-        vTaskDelay(pdMS_TO_TICKS(SETUP_K2_POLL_MS));
-    }
-    if (!pressed) {
+    if (k2_wait_for(true, SETUP_WINDOW_MS, true) < 0) {
         rgb_off();
         ESP_LOGI(TAG, "setup window closed, K2 not pressed");
-        return false;
+        return K2_NONE;
     }
 
     rgb_set(0, 0, 255);
-    for (int held = 0; held < SETUP_K2_HOLD_MS; held += SETUP_K2_POLL_MS) {
-        if (!k2_down()) {
-            rgb_off();
-            ESP_LOGI(TAG, "K2 released after %d ms - not starting setup", held);
-            return false;
-        }
+    const int held = k2_wait_for(false, SETUP_K2_HOLD_MS, false);
+    if (held < 0) {
+        return K2_HOLD;
+    }
+    if (held > SETUP_K2_CLICK_MS) {
+        rgb_off();
+        ESP_LOGI(TAG, "K2 released after %d ms - neither a click nor a hold, carrying on",
+                 held);
+        return K2_NONE;
+    }
+    if (k2_wait_for(true, SETUP_K2_GAP_MS, false) < 0) {
+        rgb_off();
+        ESP_LOGI(TAG, "one K2 click only - carrying on");
+        return K2_NONE;
+    }
+    rgb_off();
+    return K2_DOUBLE_PRESS;
+}
+
+/* Polls K2 for the close press while the main task is blocked in a refresh,
+ * so a press during the colour panel's 21 s is not lost. setup_button_update()
+ * ignores the second click that opened the screen until it is released. */
+static void settings_k2_task(void *arg)
+{
+    TaskHandle_t owner = arg;
+    setup_button_t button = {0};
+    while (!setup_button_update(&button, k2_down())) {
         vTaskDelay(pdMS_TO_TICKS(SETUP_K2_POLL_MS));
     }
-    return true;
+    xTaskNotifyGive(owner);
+    /* The owner deletes this task; it must not return. */
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+}
+
+/* Settings on the glass for a minute, or until K2, then back to the caller,
+ * which runs the normal cycle: no restart, nothing changes, and the cycle's
+ * own redraw puts the reading back. */
+static void show_settings_for_a_while(void)
+{
+    ESP_LOGI(TAG, "K3 then K2 twice - showing the settings for %d s", SETTINGS_SHOW_MS / 1000);
+    TaskHandle_t button_task = NULL;
+    if (xTaskCreate(settings_k2_task, "settings_k2", SETTINGS_K2_TASK_STACK,
+                    xTaskGetCurrentTaskHandle(), MEASURE_TASK_PRIO,
+                    &button_task) != pdPASS) {
+        ESP_LOGW(TAG, "could not start the K2 monitor - the screen stays the full time");
+    }
+    if (app_display_show_settings() != ESP_OK) {
+        /* Nothing to look at, so nothing to wait for. */
+        if (button_task != NULL) {
+            vTaskDelete(button_task);
+        }
+        return;
+    }
+    if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(SETTINGS_SHOW_MS)) > 0) {
+        ESP_LOGI(TAG, "K2 pressed - settings screen closed");
+    } else {
+        ESP_LOGI(TAG, "settings screen timed out");
+    }
+    if (button_task != NULL) {
+        vTaskDelete(button_task);
+    }
 }
 
 /* Setup mode starts in three cases (product design Â§8.1):
- *   - K3, then K2 held: on any device, configured or not;
+ *   - K3, then K2 held: on any device, configured or not
+ *     (K3, then K2 twice shows the settings instead, and carries on);
  *   - a boot that is not a deep-sleep wake on a device that is not configured;
  *   - the same boot with APP_DEBUG_FORCE_SETUP.
  * Never by itself on a timer wake: an unconfigured device on a cell would
@@ -1040,8 +1122,13 @@ static void run_setup_if_due(bool deep_sleep_wake, bool k3_pressed)
         ESP_LOGI(TAG, "back from setup mode - normal cycle");
         return;
     }
+    const k2_gesture_t gesture = k3_pressed ? read_k2_gesture() : K2_NONE;
+    if (gesture == K2_DOUBLE_PRESS) {
+        show_settings_for_a_while();
+        return;
+    }
     const char *why;
-    if (k3_pressed && k2_requests_setup()) {
+    if (gesture == K2_HOLD) {
         why = "K3 then K2";
     } else if (deep_sleep_wake) {
         return;
@@ -1057,7 +1144,7 @@ static void run_setup_if_due(bool deep_sleep_wake, bool k3_pressed)
     /* Blue while the access point is up: the one state in which the LED's
      * current is irrelevant next to the radio's. */
     rgb_set(0, 0, 255);
-    const app_setup_result_t result = app_setup_run();
+    const app_setup_result_t result = app_setup_run(APP_SETUP_SESSION_MS);
     rgb_off();
 
     switch (result) {

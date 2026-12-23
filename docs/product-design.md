@@ -486,6 +486,7 @@ stand-alone moisture display.
 | **Out of the box** | The device was shipped in ship mode with the setup screen already drawn (§8.2). Holding K3 or plugging in USB powers it up, it finds no settings, and setup starts at once. |
 | **First start** | No settings saved in NVS, and none compiled in. The device goes straight into setup, with no button needed. |
 | **K3, then K2** | K3 wakes the board (it is the only button that can, §2). While the LED blinks blue - the setup window, 3 s - **K2 pressed and held for 3 s** starts setup. The LED turns steady blue as soon as K2 is down and stays blue through the session; released too early, it goes dark and the normal cycle runs. |
+| **K3, then K2 twice** | Not setup: in the same window, **two short K2 presses** (each up to 0.7 s, the second within 0.7 s of the first) draw the current settings on the screen as text - name, WiFi network, broker, intervals, deep sleep, soil calibration, battery, optional sensors, LED, firmware version; never a password. The screen stays for 1 minute from when it is drawn, or until K2 is pressed again, then the normal cycle carries on without a restart and redraws the reading. The 2.9" panel has room for fewer lines and shows the first seven. |
 
 Why K2 cannot do this alone: it is on GPIO9, which is not an LP GPIO, so it
 cannot wake deep sleep. It is also a strapping pin, so held low at power-on
@@ -496,7 +497,8 @@ K3 wake would work too depends on whether the strap is re-sampled on a
 deep-sleep wake; untested, so not relied on.
 
 The setup window opens only on a K3 wake, never on a timer wake, so it costs
-nothing in normal operation; a K3 press costs 3 s more awake time.
+nothing in normal operation; a K3 press costs 3 s more awake time, and the
+settings screen up to a minute plus two full refreshes.
 
 Setup entered this way starts from the settings in force: the page shows the
 current values, and empty password fields keep the stored passwords. If
@@ -612,7 +614,8 @@ Decisions behind the table:
   in NVS counts saves and is diagnostic only.
 * **Use without WiFi:** saved like any other setting, then restart into
   offline mode.
-* **Timeout, 10 minutes without a saved form:** the access point goes down and
+* **Timeout, 10 minutes without a saved form:** counted from when the setup
+  screen is drawn, and again from the first time the page is opened. Then the access point goes down and
   nothing changes. A configured device goes back to its normal cycle. An
   unconfigured one runs in offline mode until setup is started again.
 * **Interrupted** (cell pulled, reset): nothing was written until Save, so the
@@ -699,6 +702,11 @@ Each step ends with something that can be tried on the board.
    extras** (battery estimate, factory reset). The live probe reading for
    calibration and the status LED setting are built, not yet verified on
    hardware.
+7. **K3 then K2 twice: settings screen** - built, not yet verified on
+   hardware. Test: on a configured board, K3, then two short K2 presses
+   during the blinking; the settings appear, a K2 press (also during the
+   refresh) or one minute later the normal reading comes back without a
+   restart. A single click or a press of about 1-2 s does nothing.
 
 Where the code goes: `main/app/app_settings.c` loads and saves the settings in
 NVS; `main/app/app_setup.c` handles the access

@@ -20,3 +20,7 @@ void app_screen_draw(const app_sample_t *sample, bool battery_low);
 
 /* QR code, IPv4 address and K2 cancel hint. */
 esp_err_t app_screen_draw_setup(const char *qr_text, const char *ip);
+
+/* The current settings as text, read-only, with a K2 close hint. Passwords
+ * are never drawn. */
+void app_screen_draw_settings(void);

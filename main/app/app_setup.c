@@ -28,12 +28,6 @@
 
 static const char *TAG = "app_setup";
 
-/* Product design §8.5: ten minutes without a saved form and the access point
- * goes down. Long enough to find the phone, read the router's password off the
- * back of it and type it in; short enough that a press nobody followed up on
- * costs ~17 mAh, not a flat cell. */
-#define SESSION_TIMEOUT_MS (10 * 60 * 1000)
-
 /* After "saved" has gone out to the phone, before the access point goes down:
  * without the pause the phone sees the connection drop instead of the page. */
 #define SAVED_PAGE_GRACE_MS 1500
@@ -57,6 +51,7 @@ static const char *TAG = "app_setup";
 #define STA_UP_BIT BIT2   // joined the configured network and got an address
 #define STA_FAIL_BIT BIT3 // gave up joining it
 #define CANCEL_BIT BIT4
+#define OPENED_BIT BIT5 // the page was requested: the session gets its full time
 #define K2_POLL_MS 20
 #define K2_TASK_STACK 2048
 
@@ -473,6 +468,7 @@ static esp_err_t send_form(httpd_req_t *req, const app_settings_t *s,
 static esp_err_t handle_root(httpd_req_t *req)
 {
     ESP_LOGI(TAG, "page requested");
+    xEventGroupSetBits(s_events, OPENED_BIT);
     return send_form(req, app_settings(), app_settings(), NULL);
 }
 
@@ -889,7 +885,7 @@ static httpd_handle_t start_server(void)
     return server;
 }
 
-static app_setup_result_t run_setup_session(void)
+static app_setup_result_t run_setup_session(uint32_t unopened_ms)
 {
     /* The same suffix as the MQTT device id (app_net.c), so the access point,
      * the Home Assistant device and the label on a board can be matched. */
@@ -960,8 +956,8 @@ static app_setup_result_t run_setup_session(void)
     if (station) {
         char url[40];
         snprintf(url, sizeof(url), "http://%s/", sta_ip);
-        ESP_LOGW(TAG, "SETUP MODE: on WiFi \"%s\", open %s - %d min", current->wifi_ssid, url,
-                 SESSION_TIMEOUT_MS / 60000);
+        ESP_LOGW(TAG, "SETUP MODE: on WiFi \"%s\", open %s within %" PRIu32 " s",
+                 current->wifi_ssid, url, unopened_ms / 1000);
         app_display_show_setup(url, sta_ip);
         url_shown = true;
     } else {
@@ -969,7 +965,7 @@ static app_setup_result_t run_setup_session(void)
          * standing in front of the device, and the log is the fallback when the
          * panel fails. */
         ESP_LOGW(TAG, "SETUP MODE: join WiFi \"%s\", password \"%s\", open http://192.168.4.1 "
-                      "- %d min", ssid, password, SESSION_TIMEOUT_MS / 60000);
+                      "within %" PRIu32 " s", ssid, password, unopened_ms / 1000);
 
         /* Drawn after the access point is up, not before: a full-colour refresh
          * takes many seconds, and someone who already knows the
@@ -986,14 +982,20 @@ static app_setup_result_t run_setup_session(void)
      * the page's URL. Never back - the phone that joined has the network saved
      * now, and every switch is another 21-second refresh. A join during the
      * first refresh is not lost: the bit stays set until it is looked at. */
-    const TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(SESSION_TIMEOUT_MS);
+    /* The clock starts once the screen is drawn: a 21-second colour refresh
+     * must not eat a one-minute session. */
+    TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(unopened_ms);
+    bool opened = false;
     bool saved = false;
     for (;;) {
         const TickType_t now = xTaskGetTickCount();
         if ((int32_t)(deadline - now) <= 0) {
             break;
         }
-        const EventBits_t wait_for = SAVED_BIT | CANCEL_BIT | (url_shown ? 0 : JOINED_BIT);
+        /* The bits are not cleared on exit, so each one is waited for only
+         * until it has been acted on - otherwise the wait returns at once. */
+        const EventBits_t wait_for = SAVED_BIT | CANCEL_BIT | (url_shown ? 0 : JOINED_BIT) |
+                                     (opened ? 0 : OPENED_BIT);
         const EventBits_t bits =
             xEventGroupWaitBits(s_events, wait_for, pdFALSE, pdFALSE, deadline - now);
         if (bits & SAVED_BIT) {
@@ -1002,6 +1004,14 @@ static app_setup_result_t run_setup_session(void)
         }
         if (bits & CANCEL_BIT) {
             break;
+        }
+        if (!opened && (bits & OPENED_BIT)) {
+            opened = true;
+            deadline = xTaskGetTickCount() + pdMS_TO_TICKS(APP_SETUP_SESSION_MS);
+            if (unopened_ms < APP_SETUP_SESSION_MS) {
+                ESP_LOGI(TAG, "page opened - session extended to %d min",
+                         APP_SETUP_SESSION_MS / 60000);
+            }
         }
         if (!url_shown && (bits & JOINED_BIT)) {
             url_shown = true;
@@ -1024,12 +1034,17 @@ static app_setup_result_t run_setup_session(void)
     if (final_bits & CANCEL_BIT) {
         return APP_SETUP_CANCELLED;
     }
-    ESP_LOGW(TAG, "no settings saved within %d min - nothing changed",
-             SESSION_TIMEOUT_MS / 60000);
+    if (opened) {
+        ESP_LOGW(TAG, "no settings saved within %d min - nothing changed",
+                 APP_SETUP_SESSION_MS / 60000);
+    } else {
+        ESP_LOGW(TAG, "page not opened within %" PRIu32 " s - nothing changed",
+                 unopened_ms / 1000);
+    }
     return APP_SETUP_TIMED_OUT;
 }
 
-app_setup_result_t app_setup_run(void)
+app_setup_result_t app_setup_run(uint32_t unopened_ms)
 {
     s_events = xEventGroupCreate();
     if (s_events == NULL) {
@@ -1054,7 +1069,7 @@ app_setup_result_t app_setup_run(void)
         vEventGroupDelete(s_events);
         return APP_SETUP_FAILED;
     }
-    const app_setup_result_t result = run_setup_session();
+    const app_setup_result_t result = run_setup_session(unopened_ms);
     if (gpio_get_level(PIN_USER_BUTTON) == 0) {
         ESP_LOGI(TAG, "release K2 before restarting");
         unsigned released = 0;

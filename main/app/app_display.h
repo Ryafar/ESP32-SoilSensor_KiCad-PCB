@@ -35,3 +35,8 @@ void app_display_update(const app_sample_t *sample, bool battery_low);
  * the glass. Blocks for a full refresh. The next app_display_update() redraws
  * unconditionally. */
 esp_err_t app_display_show_setup(const char *qr_text, const char *ip);
+
+/* Draws the current settings as text (product design §8.1), with the full
+ * waveform. Blocks for a full refresh. The next app_display_update() redraws
+ * unconditionally. */
+esp_err_t app_display_show_settings(void);

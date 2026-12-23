@@ -185,6 +185,34 @@ esp_err_t app_display_show_setup(const char *qr_text, const char *ip)
     return err;
 }
 
+esp_err_t app_display_show_settings(void)
+{
+    esp_err_t err = panel_up();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "panel init failed: %s - no settings screen", esp_err_to_name(err));
+        return err;
+    }
+
+    const int64_t started_us = esp_timer_get_time();
+    app_screen_draw_settings();
+    /* Full waveform: small text over the ghost of the big moisture number is
+     * hard to read, and this screen is only ever looked at closely. */
+    err = eink_refresh(true);
+    const int64_t elapsed_ms = (esp_timer_get_time() - started_us) / 1000;
+
+    /* Same as after setup: the next normal cycle must redraw the reading. */
+    s_have_frame = false;
+
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "settings screen shown in %lld ms", elapsed_ms);
+    } else {
+        ESP_LOGW(TAG, "settings screen failed after %lld ms: %s", elapsed_ms,
+                 esp_err_to_name(err));
+    }
+    panel_down();
+    return err;
+}
+
 void app_display_update(const app_sample_t *sample, bool battery_low)
 {
     if (sample == NULL) {

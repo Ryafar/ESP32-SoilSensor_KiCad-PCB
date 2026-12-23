@@ -14,6 +14,8 @@
  */
 #pragma once
 
+#include <stdint.h>
+
 typedef enum {
     APP_SETUP_SAVED,     // new settings are in NVS
     APP_SETUP_TIMED_OUT, // nobody saved within the session time, nothing changed
@@ -21,6 +23,16 @@ typedef enum {
     APP_SETUP_FAILED,    // the access point or the server did not come up
 } app_setup_result_t;
 
-/* Blocks for up to the session time. Needs NVS initialised and the settings
- * loaded - the form starts from the current values. */
-app_setup_result_t app_setup_run(void);
+/* Product design §8.5: the full session. Long enough to find the phone, read
+ * the router's password off the back of it and type it in. */
+#define APP_SETUP_SESSION_MS (10 * 60 * 1000)
+
+/* Blocks until the form is saved, K2 cancels, or the session times out.
+ * Needs NVS initialised and the settings loaded - the form starts from the
+ * current values.
+ *
+ * unopened_ms is how long the session waits for the page to be opened at all;
+ * the first page request extends it to APP_SETUP_SESSION_MS from then on, so a
+ * short session never ends while someone is typing. Pass APP_SETUP_SESSION_MS
+ * for no shorter limit. */
+app_setup_result_t app_setup_run(uint32_t unopened_ms);
