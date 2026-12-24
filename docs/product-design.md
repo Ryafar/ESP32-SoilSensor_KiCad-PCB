@@ -38,6 +38,11 @@ would actually differ** - two gates, both load-bearing:
   dashes when it failed; a setting, see §8.4) has the same kind of gate: a temperature has to move
   1 °C and humidity 3 points from what is on the glass. Redrawing whenever the
   rounded number flips would redraw a room sitting at x.5 degrees every cycle.
+* The battery icon redraws once the cell has moved 50 mV from the voltage it was
+  drawn at - a distance, not fixed 50 mV buckets, so a cell resting on a bucket
+  edge cannot redraw an unchanged icon every cycle. A failed reading appearing
+  or disappearing, charging starting or stopping, and a different runtime text
+  redraw immediately.
 
 The panel rail goes down after every refresh - e-paper holds its image with no
 power - and the comparison state lives in RTC memory, so both gates keep working

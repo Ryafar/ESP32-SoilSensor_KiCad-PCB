@@ -13,9 +13,13 @@ static const char *TAG = "app_display";
 
 /* The battery is drawn as a coarse icon, so comparing raw millivolts would
  * report a change on every reading and refresh the panel for a picture that is
- * pixel for pixel identical. 50 mV is finer than the icon can show and coarse
- * enough that ADC noise does not trigger a 21-second refresh. */
-#define BATTERY_COMPARE_STEP_MV 50
+ * pixel for pixel identical. 50 mV is a pixel or two of fill and coarse enough
+ * that ADC noise does not trigger a 21-second refresh.
+ *
+ * Measured as distance from what is on the glass, not as mv / 50 buckets: a
+ * cell resting near a bucket edge (3849 / 3851 mV) would flip bucket on every
+ * other reading and redraw an unchanged icon each reporting cycle. */
+#define BATTERY_REDRAW_STEP_MV 50
 
 /* The climate row shows whole numbers, but redrawing whenever the rounded
  * value flips would redraw a room sitting at 21.5 degrees on every other
@@ -29,7 +33,7 @@ static const char *TAG = "app_display";
 typedef struct {
     int soil_percent;
     int soil_level;     // which colour band the percentage falls in
-    int battery_step;
+    int battery_mv;     // -1 when the reading failed
     int battery_runtime;
     bool charging;
     bool battery_low;
@@ -70,7 +74,7 @@ static shown_state_t state_of(const app_sample_t *sample, bool battery_low)
     return (shown_state_t){
         .soil_percent = sample->soil_percent,
         .soil_level = soil_level_of(sample->soil_percent),
-        .battery_step = sample->battery_mv / BATTERY_COMPARE_STEP_MV,
+        .battery_mv = sample->battery_mv,
         .battery_runtime = app_settings()->screen_battery_runtime && sample->has_battery_runtime
                                ? app_battery_runtime_display_key(sample->battery_runtime_hours)
                                : -1,
@@ -113,7 +117,8 @@ static bool differs(const shown_state_t *a, const shown_state_t *b)
 
     /* A reading appearing or disappearing is always worth a redraw: dashes and
      * a number are not a small difference. */
-    if ((a->soil_percent < 0) != (b->soil_percent < 0)) {
+    if ((a->soil_percent < 0) != (b->soil_percent < 0) ||
+        (a->battery_mv < 0) != (b->battery_mv < 0)) {
         return true;
     }
 
@@ -122,7 +127,8 @@ static bool differs(const shown_state_t *a, const shown_state_t *b)
                                : b->soil_percent - a->soil_percent;
 
     return soil_moved >= SOIL_DISPLAY_STEP_PERCENT || a->soil_level != b->soil_level ||
-           a->battery_step != b->battery_step || a->battery_runtime != b->battery_runtime ||
+           moved(a->battery_mv, b->battery_mv, BATTERY_REDRAW_STEP_MV) ||
+           a->battery_runtime != b->battery_runtime ||
            a->charging != b->charging ||
            a->battery_low != b->battery_low || climate_differs(a, b);
 }
